@@ -31,6 +31,7 @@ export default function MobileRecuperation() {
   const [mode, setMode] = useState('hebdo');
   const [metrique, setMetrique] = useState('volume');
   const [prio, setPrio] = useState('TOUS');
+  const [ouvert, setOuvert] = useState(null);
 
   const { data, isLoading, isError } = useQuery(
     ['m-recup', mode, metrique],
