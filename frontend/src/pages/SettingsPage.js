@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import ActiviteConnexionsPage from './ActiviteConnexionsPage';
+import NotificationsPushPage from './NotificationsPushPage';
 import { useQuery, useMutation, useQueryClient } from 'react-query';
 import { useNavigate } from 'react-router-dom';
 import { Users, Database, Shield, Bell, RefreshCw, UserPlus, Trash2, Edit3, Check, X, Eye, EyeOff, Key, Lock, Save, User, Phone, MapPin, ChevronRight } from 'lucide-react';
@@ -1347,6 +1348,7 @@ export default function SettingsPage() {
     { id:'notifications',  label:'Notifications',            icon: Bell,     color:'#ffaa00' },
     { id:'localites',      label:'Zones & Localités',        icon: MapPin,   color:'#4a9eff' },
     { id:'activite',       label:'Activité de connexion',  icon: Users,    color:'#FF6900' },
+    { id:'notifications_push', label:'Notifications push', icon: Bell,     color:'#FF6900' },
   ].filter(s => {
     if (s.adminOnly) return ['admin', 'manager'].includes(roleCourant);
     // Outils techniques (export base, recalcul des scores) : encadrement historique uniquement
@@ -1403,6 +1405,7 @@ export default function SettingsPage() {
           {activeSection === 'notifications' && <><h2 style={{ fontSize:18, fontWeight:800, marginBottom:24 }}>Notifications & Alertes</h2><SectionNotifications /></>}
           {activeSection === 'localites'     && <><h2 style={{ fontSize:18, fontWeight:800, marginBottom:24 }}>Zones & Localités</h2><SectionLocalites /></>}
           {activeSection === 'activite'     && <><h2 style={{ fontSize:18, fontWeight:800, marginBottom:24 }}>Activité de connexion</h2><ActiviteConnexionsPage /></>}
+          {activeSection === 'notifications_push' && <NotificationsPushPage />}
         </div>
       </div>
     </div>

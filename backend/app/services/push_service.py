@@ -72,13 +72,71 @@ def _url_depuis_payload(payload: Optional[dict], prospect_id: Optional[int] = No
     return "/m/prospection"
 
 
+def _envoyer_abonnements(db, abonnements, charge: dict, diagnostic: list = None) -> int:
+    """Envoie la charge utile à une liste d'abonnements. Renvoie le nombre d'envois réussis.
+
+    La session `db` est fournie par l'appelant : l'envoi unitaire et la diffusion
+    partagent ainsi la même logique (clés VAPID lues une fois, appareils expirés
+    supprimés au passage) sans multiplier les connexions.
+    """
+    from app.models.push import PushVapid
+
+    envoyes = 0
+    if not abonnements:
+        return 0
+
+    cles = db.query(PushVapid).first()
+    if not cles or not cles.private_key:
+        logger.warning("Push : aucune clé VAPID en base, envoi ignoré.")
+        return 0
+
+    try:
+        from pywebpush import webpush, WebPushException
+    except ImportError:
+        logger.warning("Push : pywebpush absent, envoi ignoré.")
+        if diagnostic is not None:
+            diagnostic.append("pywebpush n'est pas installé sur le serveur.")
+        return 0
+
+    corps = json.dumps(charge, ensure_ascii=False)
+    for abonnement in abonnements:
+        try:
+            webpush(
+                subscription_info={
+                    "endpoint": abonnement.endpoint,
+                    "keys": {"p256dh": abonnement.p256dh, "auth": abonnement.auth},
+                },
+                data=corps,
+                vapid_private_key=_cle_privee_webpush(cles.private_key),
+                vapid_claims={"sub": VAPID_SUBJECT},
+                ttl=TTL_SECONDES,
+            )
+            envoyes += 1
+        except WebPushException as erreur:
+            statut = getattr(getattr(erreur, "response", None), "status_code", None)
+            # 404 / 410 : l'appareil n'existe plus (désinstallé, abonnement
+            # expiré). On le retire pour ne pas réessayer indéfiniment.
+            if statut in (404, 410):
+                db.delete(abonnement)
+                db.commit()
+                logger.info("Push : appareil expiré supprimé (%s).", statut)
+            else:
+                logger.warning("Push : échec d'envoi (statut %s) : %s", statut, erreur)
+                if diagnostic is not None:
+                    diagnostic.append(f"Statut {statut} : {str(erreur)[:300]}")
+        except Exception as erreur:  # réseau, chiffrement, etc.
+            logger.warning("Push : erreur inattendue : %s", erreur)
+            if diagnostic is not None:
+                diagnostic.append(f"Erreur : {str(erreur)[:300]}")
+    return envoyes
+
+
 def _envoyer_vers(user_id: int, charge: dict, diagnostic: list = None) -> int:
     """Envoie la charge utile à tous les appareils d'un utilisateur. Renvoie le nombre d'envois réussis."""
     from app.core.database import SessionLocal
-    from app.models.push import PushSubscription, PushVapid
+    from app.models.push import PushSubscription
 
     db = SessionLocal()
-    envoyes = 0
     try:
         abonnements = (
             db.query(PushSubscription)
@@ -87,51 +145,7 @@ def _envoyer_vers(user_id: int, charge: dict, diagnostic: list = None) -> int:
         )
         if not abonnements:
             return 0
-
-        cles = db.query(PushVapid).first()
-        if not cles or not cles.private_key:
-            logger.warning("Push : aucune clé VAPID en base, envoi ignoré.")
-            return 0
-
-        try:
-            from pywebpush import webpush, WebPushException
-        except ImportError:
-            logger.warning("Push : pywebpush absent, envoi ignoré.")
-            if diagnostic is not None:
-                diagnostic.append("pywebpush n'est pas installé sur le serveur.")
-            return 0
-
-        corps = json.dumps(charge, ensure_ascii=False)
-        for abonnement in abonnements:
-            try:
-                webpush(
-                    subscription_info={
-                        "endpoint": abonnement.endpoint,
-                        "keys": {"p256dh": abonnement.p256dh, "auth": abonnement.auth},
-                    },
-                    data=corps,
-                    vapid_private_key=_cle_privee_webpush(cles.private_key),
-                    vapid_claims={"sub": VAPID_SUBJECT},
-                    ttl=TTL_SECONDES,
-                )
-                envoyes += 1
-            except WebPushException as erreur:
-                statut = getattr(getattr(erreur, "response", None), "status_code", None)
-                # 404 / 410 : l'appareil n'existe plus (désinstallé, abonnement
-                # expiré). On le retire pour ne pas réessayer indéfiniment.
-                if statut in (404, 410):
-                    db.delete(abonnement)
-                    db.commit()
-                    logger.info("Push : appareil expiré supprimé (%s).", statut)
-                else:
-                    logger.warning("Push : échec d'envoi (statut %s) : %s", statut, erreur)
-                    if diagnostic is not None:
-                        diagnostic.append(f"Statut {statut} : {str(erreur)[:300]}")
-            except Exception as erreur:  # réseau, chiffrement, etc.
-                logger.warning("Push : erreur inattendue : %s", erreur)
-                if diagnostic is not None:
-                    diagnostic.append(f"Erreur : {str(erreur)[:300]}")
-        return envoyes
+        return _envoyer_abonnements(db, abonnements, charge, diagnostic)
     except Exception as erreur:
         logger.warning("Push : envoi impossible : %s", erreur)
         return 0
@@ -166,6 +180,61 @@ def envoyer_push_sync(user_id: int, *, titre: str, message: str,
     erreurs = []
     envoyes = _envoyer_vers(user_id, charge, diagnostic=erreurs)
     return {"envoyes": envoyes, "erreurs": erreurs}
+
+
+def envoyer_push_multi(user_ids, *, titre: str, message: str,
+                       url: Optional[str] = None, tag: Optional[str] = None) -> dict:
+    """Diffusion immédiate à plusieurs utilisateurs (panneau admin).
+
+    Tous les appareils sont lus puis servis dans une seule session. Un appareil
+    expiré (404/410) est supprimé sans interrompre la diffusion : les autres
+    destinataires reçoivent bien la notification.
+
+    Renvoie {"appareils": int, "envoyes": int, "echecs": int, "erreurs": list}.
+    """
+    from app.core.database import SessionLocal
+    from app.models.push import PushSubscription
+
+    identifiants = []
+    for identifiant in user_ids or []:
+        try:
+            valeur = int(identifiant)
+        except (TypeError, ValueError):
+            continue
+        if valeur not in identifiants:
+            identifiants.append(valeur)
+
+    resultat = {"appareils": 0, "envoyes": 0, "echecs": 0, "erreurs": []}
+    if not identifiants:
+        return resultat
+
+    charge = {
+        "title": titre,
+        "body": _resume(message),
+        "url": url or "/m/accueil",
+        "tag": tag,
+    }
+
+    db = SessionLocal()
+    try:
+        abonnements = (
+            db.query(PushSubscription)
+            .filter(PushSubscription.user_id.in_(identifiants))
+            .all()
+        )
+        resultat["appareils"] = len(abonnements)
+        resultat["envoyes"] = _envoyer_abonnements(
+            db, abonnements, charge, resultat["erreurs"])
+        resultat["echecs"] = max(0, resultat["appareils"] - resultat["envoyes"])
+        return resultat
+    except Exception as erreur:
+        logger.warning("Push : diffusion impossible : %s", erreur)
+        resultat["echecs"] = max(
+            0, resultat["appareils"] - resultat["envoyes"])
+        resultat["erreurs"].append(f"Diffusion interrompue : {str(erreur)[:300]}")
+        return resultat
+    finally:
+        db.close()
 
 
 def moteur_disponible() -> bool:
