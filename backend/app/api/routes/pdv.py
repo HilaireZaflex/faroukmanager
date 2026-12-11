@@ -9,6 +9,12 @@ from app.models.performance import MonthlyPerformance
 from app.models.user import User, UserRole
 from app.schemas.pdv import PDVCreate, PDVUpdate, PDVOut, PDVStatsResponse
 from app.api.routes.auth import get_current_user, require_admin
+from app.services.variation_service import (
+    index_hebdomadaire,
+    index_mensuel,
+    variation_perf_hebdomadaire,
+    variation_perf_mensuelle,
+)
 import io
 
 router = APIRouter()
@@ -672,18 +678,30 @@ def get_pdv_detail(pdv_id: int, db: Session = Depends(get_db),
         TerrainAction.pdv_id == pdv_id
     ).order_by(TerrainAction.date_action.desc()).limit(20).all()
 
+    # Index des périodes (indicateur, annee, mois/semaine) → performance.
+    # Ils couvrent TOUT l'historique du PDV (pas seulement les lignes affichées)
+    # afin de pouvoir comparer chaque ligne à sa période précédente : la colonne
+    # `taux_variation` stockée n'est pas fiable (souvent restée à 0.0), on la
+    # recalcule ici : (ca_actuel - ca_precedent) / ca_precedent * 100.
+    monthly_index = index_mensuel(db.query(MonthlyPerformance).filter(
+        MonthlyPerformance.pdv_id == pdv_id
+    ).all())
+    weekly_index = index_hebdomadaire(db.query(WeeklyPerformance).filter(
+        WeeklyPerformance.pdv_id == pdv_id
+    ).all())
+
     pdv_dict = PDVOut.from_orm(pdv).dict()
     pdv_dict["historique_mensuel"] = [{
         "annee": p.annee, "mois": p.mois, "ca": p.ca,
         "nb_operations": p.nb_operations, "est_actif": p.est_actif,
-        "taux_variation": p.taux_variation,
+        "taux_variation": variation_perf_mensuelle(p, monthly_index),
         "nb_depots": p.nb_depots, "montant_depots": p.montant_depots,
         "nb_retraits": p.nb_retraits, "montant_retraits": p.montant_retraits,
     } for p in monthly]
     pdv_dict["historique_hebdo"] = [{
         "annee": p.annee, "semaine": p.semaine, "ca": p.ca,
         "nb_operations": p.nb_operations, "est_actif": p.est_actif,
-        "taux_variation": p.taux_variation,
+        "taux_variation": variation_perf_hebdomadaire(p, weekly_index),
     } for p in weekly]
     pdv_dict["actions_terrain"] = [{
         "id": a.id, "type_action": a.type_action.value,

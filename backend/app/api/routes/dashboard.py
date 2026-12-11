@@ -7,8 +7,50 @@ from typing import Optional
 from app.core.database import get_db
 from app.models.pdv import PDV, PDVStatut, PDVType
 from app.models.performance import MonthlyPerformance, WeeklyPerformance
+from app.services.variation_service import (
+    avec_fallback,
+    index_hebdomadaire,
+    index_mensuel,
+    variation_perf_hebdomadaire,
+    variation_perf_mensuelle,
+    variations_hebdomadaires,
+    variations_mensuelles,
+)
 
 router = APIRouter()
+
+
+def _variation_par_pdv(db, annee, mois, indicateur=None):
+    """{pdv_id: taux_variation %} du mois (annee, mois) vs le mois précédent.
+
+    La variation est TOUJOURS recalculée à partir des CA réels : la colonne
+    ``MonthlyPerformance.taux_variation`` n'est pas fiable (certains imports ne
+    la calculent jamais et elle reste à 0.0). Règle appliquée :
+
+        (ca_actuel - ca_precedent) / ca_precedent * 100
+
+    arrondie à 1 décimale, ``None`` si le CA précédent est absent ou nul.
+    Le mois précédent de janvier est décembre de l'année N-1.
+    """
+    return variations_mensuelles(db, annee, mois, indicateur=indicateur)
+
+
+def _variation_par_pdv_semaine(db, annee, semaine, indicateur=None):
+    """{pdv_id: taux_variation %} de la semaine vs la semaine précédente.
+
+    ``WeeklyPerformance.semaine`` est un entier alors que les tables KAABU
+    stockent parfois ``"S44"`` : le service de variation normalise l'entrée
+    (``"S44"`` / ``"44"`` / ``44``) avant la requête. La semaine 1 compare avec
+    la semaine 52 de l'année N-1.
+    """
+    return variations_hebdomadaires(db, annee, semaine, indicateur=indicateur)
+
+
+def _taux_pour(perf, pdv, variations):
+    """Variation calculée d'un PDV, avec repli sur la colonne stockée."""
+    calcule = variations.get(pdv.id) if variations else None
+    return avec_fallback(calcule, perf)
+
 
 def _get_pdv_map(db):
     """Retourne un dict {pdv_id: pdv} pour tous les PDVs actifs."""
@@ -37,8 +79,13 @@ def _filter_perfs_by_pdv(performances, pdv_map, zone=None, superviseur=None, ges
         result.append((p, pdv))
     return result
 
-def _build_classement(perf_pdv_pairs, key_fn, top_n=10):
-    """Construit un classement top/bottom N."""
+def _build_classement(perf_pdv_pairs, key_fn, top_n=10, variations=None):
+    """Construit un classement top/bottom N.
+
+    ``variations`` : dict optionnel {pdv_id: taux_variation} calculé à la
+    lecture (voir ``_variation_par_pdv``) ; la colonne stockée n'est utilisée
+    qu'en repli.
+    """
     sorted_pairs = sorted(perf_pdv_pairs, key=lambda x: key_fn(x[0]), reverse=True)
     def _perf_mt(p):
         """Montant Transaction fiable = depots + retraits."""
@@ -70,7 +117,7 @@ def _build_classement(perf_pdv_pairs, key_fn, top_n=10):
             "montant_depots": p.montant_depots,
             "nb_retraits": p.nb_retraits,
             "montant_retraits": p.montant_retraits,
-            "taux_variation": p.taux_variation,
+            "taux_variation": _taux_pour(p, pdv, variations),
             "est_actif": p.est_actif,
         }
     top = [to_dict(i+1, p, pdv) for i, (p, pdv) in enumerate(sorted_pairs[:top_n])]
@@ -172,9 +219,10 @@ def monthly_dashboard(
     avg_ratio = sum(_ratio(p) for p, _ in pairs) / len(pairs) if pairs else 0
     pdvs_faible_ca = sum(1 for p, _ in pairs if _ratio(p) < avg_ratio * 0.5 and p.est_actif)
 
-    # Taux de variation moyen vs mois précédent
-    variations = [p.taux_variation for p, _ in pairs if p.taux_variation]
-    avg_variation = sum(variations) / len(variations) if variations else 0.0
+    # Taux de variation moyen vs mois précédent (recalculé, jamais la colonne stockée)
+    variations = _variation_par_pdv(db, annee, mois, service_filter)
+    variations_renseignees = [v for v in (variations.get(pdv.id) for p, pdv in pairs) if v is not None]
+    avg_variation = sum(variations_renseignees) / len(variations_renseignees) if variations_renseignees else 0.0
 
     # CA cumulé (somme des mois 1..mois)
     ca_cumule_perfs = db.query(MonthlyPerformance).filter(
@@ -231,13 +279,13 @@ def monthly_dashboard(
         ca_by_gestionnaire[g] = ca_by_gestionnaire.get(g, 0) + _mt(p)
 
     # Classements Montant Transaction (remplace CA)
-    top_ca, bottom_ca = _build_classement(pairs, lambda p: _mt(p), top_n)
+    top_ca, bottom_ca = _build_classement(pairs, lambda p: _mt(p), top_n, variations)
 
     # Classements dépôts
-    top_depots, bottom_depots = _build_classement(pairs, lambda p: p.montant_depots, top_n)
+    top_depots, bottom_depots = _build_classement(pairs, lambda p: p.montant_depots, top_n, variations)
 
     # Classements retraits
-    top_retraits, bottom_retraits = _build_classement(pairs, lambda p: p.montant_retraits, top_n)
+    top_retraits, bottom_retraits = _build_classement(pairs, lambda p: p.montant_retraits, top_n, variations)
 
     # Classements par superviseur
     classement_superviseur = {}
@@ -417,8 +465,10 @@ def weekly_dashboard(
     active_pdvs = sum(1 for p, _ in pairs if p.est_actif)
     inactive_pdvs = len(pairs) - active_pdvs
     taux_activite = (active_pdvs / total_reseau_w * 100) if total_reseau_w > 0 else 0.0
-    variations = [p.taux_variation for p, _ in pairs if p.taux_variation]
-    avg_variation = sum(variations) / len(variations) if variations else 0.0
+    # Variations vs semaine précédente (recalculées, jamais la colonne stockée)
+    variations = _variation_par_pdv_semaine(db, annee, semaine, service_filter_w)
+    variations_renseignees = [v for v in (variations.get(pdv.id) for p, pdv in pairs) if v is not None]
+    avg_variation = sum(variations_renseignees) / len(variations_renseignees) if variations_renseignees else 0.0
 
     ca_by_zone = {}
     montant_ca_by_zone = {}
@@ -445,7 +495,7 @@ def weekly_dashboard(
          "gestionnaire": pdv.gestionnaire, "type_pdv": pdv.type_pdv.value,
          "ca": p.ca, "montant_transaction": _wmt(p), "montant_ca": _wmca(p),
          "commission_pdg": _wcpdg(p), "nb_operations": p.nb_operations,
-         "taux_variation": p.taux_variation or 0, "quartier": pdv.quartier,
+         "taux_variation": _taux_pour(p, pdv, variations), "quartier": pdv.quartier,
          "nom_gerant": pdv.nom_gerant, "medaille": getattr(p, 'medaille', None)}
         for p, pdv in pairs if p.est_actif
     ]
@@ -480,12 +530,21 @@ def weekly_dashboard(
         presence_par_type[t]["ca"] += p.ca
 
     # Top/Bottom CA
-    top_ca, bottom_ca = _build_classement(pairs, lambda p: p.ca, top_n)
+    top_ca, bottom_ca = _build_classement(pairs, lambda p: p.ca, top_n, variations)
 
-    # Indicateurs colorés : hausse/baisse/stable
-    hausses = [(p, pdv) for p, pdv in pairs if p.taux_variation and p.taux_variation > 5]
-    baisses = [(p, pdv) for p, pdv in pairs if p.taux_variation and p.taux_variation < -5]
-    stables = [(p, pdv) for p, pdv in pairs if p.taux_variation and -5 <= p.taux_variation <= 5]
+    # Indicateurs colorés : hausse/baisse/stable — au moins une des deux périodes
+    # doit permettre le calcul (variation None = pas de comparaison possible).
+    hausses, baisses, stables = [], [], []
+    for p, pdv in pairs:
+        var = _taux_pour(p, pdv, variations)
+        if var is None:
+            continue
+        if var > 5:
+            hausses.append((p, pdv))
+        elif var < -5:
+            baisses.append((p, pdv))
+        else:
+            stables.append((p, pdv))
 
     return {
         "annee": annee,
@@ -548,7 +607,7 @@ def weekly_dashboard(
             "commission_pdg": _wcpdg(p),
             "commission_revendeur": _wcrev(p),
             "nb_operations": p.nb_operations,
-            "taux_variation": p.taux_variation or 0,
+            "taux_variation": _taux_pour(p, pdv, variations),
             "est_actif": p.est_actif,
         } for p, pdv in sorted(pairs, key=lambda x: x[0].ca, reverse=True)],
     }
@@ -694,10 +753,18 @@ def classements(
             pairs = _filter_perfs_by_pdv(all_perfs, pdv_map, zone=zone, superviseur=superviseur,
                                          gestionnaire=gestionnaire, type_pdv=type_pdv)
 
-    top_ca, bottom_ca = _build_classement(pairs, lambda p: p.ca, n)
-    top_depots, bottom_depots = _build_classement(pairs, lambda p: p.montant_depots, n)
-    top_retraits, bottom_retraits = _build_classement(pairs, lambda p: p.montant_retraits, n)
-    top_ops, bottom_ops = _build_classement(pairs, lambda p: p.nb_operations, n)
+    # Variation vs mois précédent, calculée sur le mois réellement retourné
+    # (le repli ci-dessus peut changer de mois).
+    if pairs:
+        annee_ref, mois_ref = pairs[0][0].annee, pairs[0][0].mois
+    else:
+        annee_ref, mois_ref = annee, mois
+    variations = _variation_par_pdv(db, annee_ref, mois_ref)
+
+    top_ca, bottom_ca = _build_classement(pairs, lambda p: p.ca, n, variations)
+    top_depots, bottom_depots = _build_classement(pairs, lambda p: p.montant_depots, n, variations)
+    top_retraits, bottom_retraits = _build_classement(pairs, lambda p: p.montant_retraits, n, variations)
+    top_ops, bottom_ops = _build_classement(pairs, lambda p: p.nb_operations, n, variations)
 
     # Par superviseur
     by_superviseur = {}
@@ -708,7 +775,7 @@ def classements(
         by_superviseur[s].append((p, pdv))
     top_by_sup = {}
     for s, sp in by_superviseur.items():
-        t, b = _build_classement(sp, lambda p: p.ca, min(n, len(sp)))
+        t, b = _build_classement(sp, lambda p: p.ca, min(n, len(sp)), variations)
         top_by_sup[s] = {"top": t, "bottom": b}
 
     # Par type PDV
@@ -720,7 +787,7 @@ def classements(
         by_type[t].append((p, pdv))
     top_by_type = {}
     for t, tp in by_type.items():
-        tt, bt = _build_classement(tp, lambda p: p.ca, min(n, len(tp)))
+        tt, bt = _build_classement(tp, lambda p: p.ca, min(n, len(tp)), variations)
         top_by_type[t] = {"top": tt, "bottom": bt}
 
     # Par quartier
@@ -732,7 +799,7 @@ def classements(
         by_quartier[q].append((p, pdv))
     top_by_quartier = {}
     for q, qp in by_quartier.items():
-        t, b = _build_classement(qp, lambda p: p.ca, min(n, len(qp)))
+        t, b = _build_classement(qp, lambda p: p.ca, min(n, len(qp)), variations)
         top_by_quartier[q] = {"top": t, "bottom": b}
 
     # Par gestionnaire
@@ -744,7 +811,7 @@ def classements(
         by_gestionnaire[g].append((p, pdv))
     top_by_gest = {}
     for g, gp in by_gestionnaire.items():
-        t, b = _build_classement(gp, lambda p: p.ca, min(n, len(gp)))
+        t, b = _build_classement(gp, lambda p: p.ca, min(n, len(gp)), variations)
         top_by_gest[g] = {"top": t, "bottom": b}
 
     return {
@@ -1988,7 +2055,11 @@ def pdv_monthly_history(
     perfs = db.query(MonthlyPerformance).filter(
         MonthlyPerformance.pdv_id == pdv_id
     ).order_by(MonthlyPerformance.annee.desc(), MonthlyPerformance.mois.desc()).all()
-    
+
+    # Index (indicateur, annee, mois) → perf : sert à recalculer la variation
+    # vs mois précédent, même quand la colonne stockée vaut 0.
+    index_perfs = index_mensuel(perfs)
+
     historique = []
     for p in perfs:
         # Calculer le rang du PDV pour ce mois
@@ -2019,7 +2090,7 @@ def pdv_monthly_history(
             "nb_retraits": p.nb_retraits,
             "montant_retraits": p.montant_retraits,
             "est_actif": p.est_actif,
-            "taux_variation": p.taux_variation,
+            "taux_variation": variation_perf_mensuelle(p, index_perfs),
             "rang_reseau": rang_reseau,
         })
     
@@ -2053,7 +2124,11 @@ def pdv_weekly_history(
     perfs = db.query(WeeklyPerformance).filter(
         WeeklyPerformance.pdv_id == pdv_id
     ).order_by(WeeklyPerformance.annee.desc(), WeeklyPerformance.semaine.desc()).all()
-    
+
+    # Index (indicateur, annee, semaine) → perf : sert à recalculer la variation
+    # vs semaine précédente, même quand la colonne stockée vaut 0.
+    index_perfs = index_hebdomadaire(perfs)
+
     historique = []
     for p in perfs:
         # Calculer le rang du PDV pour cette semaine
@@ -2075,7 +2150,7 @@ def pdv_weekly_history(
             "montant_depots": p.montant_depots or 0,
             "montant_retraits": p.montant_retraits or 0,
             "est_actif": p.est_actif,
-            "taux_variation": p.taux_variation,
+            "taux_variation": variation_perf_hebdomadaire(p, index_perfs),
             "rang_reseau": rang_reseau,
         })
     
