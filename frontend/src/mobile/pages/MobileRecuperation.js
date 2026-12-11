@@ -104,15 +104,65 @@ export default function MobileRecuperation() {
       </div>
 
       {estGestionnaire && parSuperviseur.length > 0 && (
-        <Bloc titre="Par superviseur" sousTitre="Urgences de votre périmètre">
-          {parSuperviseur.map(g => (
-            <div key={g.nom} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, padding: '9px 0', borderBottom: '1px solid var(--fm-border)', fontSize: 13 }}>
-              <span style={{ color: '#fff', fontWeight: 700 }}>{g.nom}</span>
-              <span style={{ color: 'var(--fm-muted)' }}>
-                {fmtN(g.nb)} PDV · {fmtN(g.urgents)} P1 · <b style={{ color: '#ff8b96' }}>{fmtCourt(g.perte)}</b>
-              </span>
-            </div>
-          ))}
+        <Bloc titre="Par superviseur" sousTitre="Touchez un superviseur pour voir ses PDV à problème">
+          {parSuperviseur.map(g => {
+            const ses = liste.filter(p => (p.superviseur || 'Sans superviseur') === g.nom);
+            const ouvertIci = ouvert === g.nom;
+            return (
+              <div key={g.nom} style={{ borderBottom: '1px solid var(--fm-border)', padding: '6px 0' }}>
+                <button onClick={() => setOuvert(ouvertIci ? null : g.nom)}
+                  style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%', background: 'transparent',
+                    border: 'none', padding: '8px 0', textAlign: 'left', cursor: 'pointer', fontFamily: 'inherit' }}>
+                  <div style={{ width: 34, height: 34, borderRadius: 10, flexShrink: 0, display: 'flex', alignItems: 'center',
+                    justifyContent: 'center', background: 'rgba(255,105,0,0.15)', border: '1px solid rgba(255,105,0,0.35)', fontSize: 15 }}>👤</div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 13.5, fontWeight: 800, color: '#fff' }}>{g.nom}</div>
+                    <div style={{ fontSize: 11, color: 'var(--fm-muted)' }}>
+                      {fmtN(g.nb)} PDV en difficulté · {fmtN(g.urgents)} urgent(s) P1
+                    </div>
+                  </div>
+                  <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                    <div style={{ fontSize: 12.5, fontWeight: 900, color: '#ff8b96' }}>{fmtCourt(g.perte)}</div>
+                    <div style={{ fontSize: 10.5, color: 'var(--fm-muted)' }}>perte</div>
+                  </div>
+                  <span style={{ color: 'var(--fm-muted)', fontSize: 18, marginLeft: 4 }}>{ouvertIci ? '▾' : '›'}</span>
+                </button>
+
+                {ouvertIci && (
+                  <div style={{ paddingLeft: 6, paddingBottom: 6 }}>
+                    {ses.map(p => (
+                      <div key={p.pdv_id} className="m-item" style={{ marginTop: 8 }}>
+                        <div className="m-item-top">
+                          <div className="m-item-title" style={{ fontSize: 13.5 }}>{p.nom || `PDV ${p.numero_pdv}`}</div>
+                          <span className={'m-badge ' + classePriorite(p.priorite)}>{libellePriorite(p.priorite)}</span>
+                        </div>
+                        <div className="m-item-sub">
+                          N° {p.numero_pdv}
+                          {p.zone ? ` · ${p.zone}` : ''}{p.quartier ? ` · ${p.quartier}` : ''}
+                        </div>
+                        <div style={{ marginTop: 8, fontSize: 12, color: 'var(--fm-text)', lineHeight: 1.55 }}>
+                          <div>📉 <b>Baisse</b> : {fmtPct(p.var_recente)} sur la période récente, sur <b>{fmtN(p.nb_baisses)}</b> période(s).</div>
+                          <div>💸 <b>Perte estimée</b> : <b style={{ color: '#ff8b96' }}>{fmtCourt(p.perte_valeur)}</b> de valeur non réalisée.</div>
+                          <div>⚠️ <b>Score de risque</b> : {fmtN(p.score)} / 100
+                            {p.priorite ? ` — priorité ${libellePriorite(p.priorite)}` : ''}.</div>
+                        </div>
+                        <div className="m-progress" style={{ marginTop: 8 }}>
+                          <i style={{ width: `${Math.max(0, Math.min(100, Number(p.score) || 0))}%` }} />
+                        </div>
+                        <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                          <Link to={`/m/pdv/${p.pdv_id}`} className="m-btn secondary" style={{ flex: 1, padding: 9, fontSize: 12.5 }}>
+                            🏪 Voir la fiche du PDV
+                          </Link>
+                          {p.telephone && <a className="m-btn" href={`tel:${p.telephone}`} style={{ padding: 9, width: 50 }}>📞</a>}
+                        </div>
+                      </div>
+                    ))}
+                    {ses.length === 0 && <div className="m-empty">Aucun PDV à problème pour ce superviseur.</div>}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </Bloc>
       )}
 
@@ -124,7 +174,7 @@ export default function MobileRecuperation() {
         </div>
       )}
 
-      {liste.slice(0, 200).map(p => (
+      {!estGestionnaire && liste.slice(0, 200).map(p => (
         <Link key={p.pdv_id} to={`/m/pdv/${p.pdv_id}`} className="m-item">
           <div className="m-item-top">
             <div className="m-item-title">{p.nom || `PDV ${p.numero_pdv}`}</div>
@@ -148,7 +198,7 @@ export default function MobileRecuperation() {
         </Link>
       ))}
 
-      {liste.length > 200 && (
+      {!estGestionnaire && liste.length > 200 && (
         <div className="m-empty">200 PDV affichés sur {fmtN(liste.length)}. Affinez avec les filtres.</div>
       )}
     </div>
