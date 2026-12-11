@@ -1,0 +1,223 @@
+/* ── Page « Rapports de visite terrain » ─────────────────────────────────────
+   Styles scopés (préfixe .rv-) pour ne rien casser sur les autres pages.
+   Palette : orange #FF6900, cartes sombres, bordures discrètes.
+   ────────────────────────────────────────────────────────────────────────── */
+
+.rv-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rv-spin { display: inline-block; animation: rv-spin 0.9s linear infinite; }
+@keyframes rv-spin { to { transform: rotate(360deg); } }
+
+/* ── KPI cards ─────────────────────────────────────────────────────────── */
+.rv-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.rv-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 15px 18px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-left: 4px solid transparent;
+  border-radius: var(--radius);
+  backdrop-filter: blur(10px);
+  transition: var(--transition);
+}
+.rv-kpi:hover { background: var(--bg-card-hover); transform: translateY(-2px); }
+
+.rv-kpi-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.rv-kpi-icon { font-size: 18px; line-height: 1; opacity: 0.9; }
+.rv-kpi-value {
+  font-size: 26px;
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -0.5px;
+}
+.rv-kpi-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+/* ── Filtres ───────────────────────────────────────────────────────────── */
+.rv-filters {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.6fr) repeat(3, minmax(160px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.rv-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.rv-field label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+.rv-field input,
+.rv-field select { width: 100%; }
+
+.rv-field input[type="date"] {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  padding: 9px 14px;
+  font-size: 13px;
+  font-family: 'Inter', sans-serif;
+  outline: none;
+  color-scheme: dark;
+  transition: var(--transition);
+}
+.rv-field input[type="date"]:focus { border-color: var(--primary); }
+
+/* ── Tableau ───────────────────────────────────────────────────────────── */
+.rv-table-wrap {
+  overflow-x: auto;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  -webkit-overflow-scrolling: touch;
+}
+
+.rv-table {
+  /* Reprend le dessus sur le `table { display: block }` global du mobile. */
+  display: table;
+  width: 100%;
+  min-width: 1120px;
+  border-collapse: collapse;
+  white-space: normal;
+}
+
+.rv-table thead th {
+  text-align: left;
+  padding: 12px 14px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  background: rgba(255, 255, 255, 0.02);
+  border-bottom: 1px solid var(--border);
+}
+
+.rv-table tbody td {
+  padding: 12px 14px;
+  font-size: 13px;
+  vertical-align: top;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+.rv-table tbody tr:last-child td { border-bottom: none; }
+.rv-table tbody tr:hover { background: rgba(255, 105, 0, 0.05); }
+
+.rv-nowrap { white-space: nowrap; }
+.rv-muted { color: var(--text-secondary); font-size: 11.5px; margin-top: 2px; }
+.rv-pdv-nom { font-weight: 700; color: var(--text-primary); }
+
+.rv-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.rv-commentaire {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.rv-gps { display: flex; flex-direction: column; gap: 3px; }
+.rv-gps-coords {
+  font-family: 'SFMono-Regular', Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.rv-link {
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.rv-link:hover { color: var(--primary-light); text-decoration: underline; }
+
+/* ── États (chargement / vide / erreur) ────────────────────────────────── */
+.rv-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 48px 24px;
+  text-align: center;
+}
+.rv-state-icon { font-size: 34px; line-height: 1; }
+.rv-state-title { font-size: 16px; font-weight: 800; color: var(--text-primary); }
+.rv-state-text {
+  font-size: 13px;
+  color: var(--text-secondary);
+  max-width: 460px;
+  line-height: 1.6;
+  margin-bottom: 8px;
+}
+
+.rv-inline-error {
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  font-size: 12.5px;
+  color: var(--warning);
+  background: var(--warning-bg);
+  border: 1px solid rgba(255, 165, 2, 0.25);
+  border-radius: var(--radius-sm);
+}
+
+/* ── Pied de tableau / pagination ──────────────────────────────────────── */
+.rv-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.rv-footer .rv-muted { font-size: 12px; margin-top: 0; }
+
+/* ── Responsive ────────────────────────────────────────────────────────── */
+@media (max-width: 1100px) {
+  .rv-filters { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 640px) {
+  .rv-filters { grid-template-columns: 1fr; }
+  .rv-kpi-value { font-size: 22px; }
+  .rv-actions { width: 100%; }
+  .rv-actions .btn { flex: 1; justify-content: center; }
+}

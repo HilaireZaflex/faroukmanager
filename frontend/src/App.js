@@ -47,6 +47,7 @@ import CommissionsPage from './pages/CommissionsPage';
 import EvaluationsPage from './pages/EvaluationsPage';
 import ActiviteConnexionsPage from './pages/ActiviteConnexionsPage';
 import NotificationsPushPage from './pages/NotificationsPushPage';
+import RapportsVisitePage from './pages/RapportsVisitePage';
 
 // Layout
 import Layout from './components/layout/Layout';
@@ -222,6 +223,7 @@ function App() {
                 <Route path="/settings" element={<MenuRoute menuId="settings"><SettingsPage /></MenuRoute>} />
                 <Route path="/settings/activite" element={<MenuRoute menuId="settings"><ActiviteConnexionsPage /></MenuRoute>} />
                 <Route path="/settings/notifications-push" element={<MenuRoute menuId="settings"><NotificationsPushPage standalone /></MenuRoute>} />
+                <Route path="/settings/rapports-visite" element={<MenuRoute menuId="settings"><RapportsVisitePage /></MenuRoute>} />
                 <Route path="/analytics" element={<MenuRoute menuId="reports"><AnalyticsPage /></MenuRoute>} />
                 <Route path="/superviseurs" element={<MenuRoute menuId="settings"><SuperviseurPage /></MenuRoute>} />
 

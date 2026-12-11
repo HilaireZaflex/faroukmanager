@@ -9,11 +9,12 @@ Périmètre : un superviseur ne voit / n'alimente que les PDV dont le champ
 est limité à son portefeuille. Les rôles admin / manager / rc / conformité
 voient tout.
 """
+from datetime import datetime, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import desc
+from sqlalchemy import desc, func
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.database import get_db
@@ -118,6 +119,47 @@ def _serialiser(visite: PdvVisite) -> dict:
         "longitude": visite.longitude,
         "created_at": visite.created_at.isoformat() if visite.created_at else None,
     }
+
+
+def _serialiser_complet(visite: PdvVisite) -> dict:
+    """Rapport de visite enrichi des informations du PDV (vue encadrement)."""
+    donnees = _serialiser(visite)
+    pdv = visite.pdv
+    donnees.update({
+        "zone": pdv.zone if pdv is not None else None,
+        "quartier": pdv.quartier if pdv is not None else None,
+        "superviseur": pdv.superviseur if pdv is not None else None,
+        "gestionnaire": pdv.gestionnaire if pdv is not None else None,
+    })
+    return donnees
+
+
+def _exiger_encadrement(user: User) -> None:
+    """403 si l'utilisateur n'appartient pas à l'encadrement.
+
+    La vue consolidée et les statistiques sont réservées aux rôles
+    admin / manager / rc / conformité ; superviseurs et gestionnaires
+    restent strictement limités à leur propre périmètre.
+    """
+    if _role(user) not in ROLES_GLOBAUX:
+        raise HTTPException(
+            status_code=403,
+            detail="Accès réservé à l'encadrement (admin, manager, RC, conformité).",
+        )
+
+
+def _date_depuis(valeur: Optional[str]) -> Optional[datetime]:
+    """Convertit « YYYY-MM-DD » en datetime (minuit) ; 400 si le format est invalide."""
+    texte = (valeur or "").strip()
+    if not texte:
+        return None
+    try:
+        return datetime.strptime(texte, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail="Paramètre 'depuis' invalide (format attendu : YYYY-MM-DD).",
+        )
 
 
 def _charger_pdv(db: Session, pdv_id: int) -> PDV:
@@ -225,4 +267,126 @@ def lister_visites(
         "numero_pdv": pdv.numero_pdv,
         "count": len(items),
         "visites": [_serialiser(v) for v in items],
+    }
+
+
+@router.get("/visites-pdv/toutes")
+def toutes_les_visites(
+    superviseur: Optional[str] = Query(None, description="Nom du superviseur (champ du PDV)"),
+    gestionnaire: Optional[str] = Query(None, description="Nom du gestionnaire (champ du PDV)"),
+    zone: Optional[str] = Query(None, description="Zone du PDV"),
+    type: Optional[str] = Query(None, description="URGENCE, INACTIF ou AUTRE"),
+    depuis: Optional[str] = Query(None, description="Date minimale (YYYY-MM-DD)"),
+    pdv_id: Optional[int] = Query(None, ge=1, description="Limiter à un PDV"),
+    skip: int = Query(0, ge=0, description="Nombre de rapports à ignorer"),
+    limit: int = Query(100, ge=1, le=500, description="Taille de page (500 max)"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Vue consolidée de tous les rapports de visite — encadrement uniquement.
+
+    Chaque rapport est enrichi des informations du PDV (zone, quartier,
+    superviseur, gestionnaire). `count` est le total correspondant aux filtres,
+    avant `skip` / `limit`.
+    """
+    _exiger_encadrement(current_user)
+
+    type_visite = (type or "").strip().upper()
+    if type_visite and type_visite not in TYPES_VALIDES:
+        raise HTTPException(
+            status_code=400,
+            detail="Type de visite invalide (URGENCE, INACTIF ou AUTRE).",
+        )
+    depuis_dt = _date_depuis(depuis)
+
+    requete = (
+        db.query(PdvVisite)
+        .outerjoin(PDV, PDV.id == PdvVisite.pdv_id)
+        .outerjoin(User, User.id == PdvVisite.user_id)
+    )
+
+    superviseur_filtre = (superviseur or "").strip()
+    if superviseur_filtre:
+        requete = requete.filter(
+            func.lower(func.trim(PDV.superviseur)) == superviseur_filtre.lower()
+        )
+    gestionnaire_filtre = (gestionnaire or "").strip()
+    if gestionnaire_filtre:
+        requete = requete.filter(
+            func.lower(func.trim(PDV.gestionnaire)) == gestionnaire_filtre.lower()
+        )
+    zone_filtre = (zone or "").strip()
+    if zone_filtre:
+        requete = requete.filter(func.lower(func.trim(PDV.zone)) == zone_filtre.lower())
+    if type_visite:
+        requete = requete.filter(PdvVisite.type == type_visite)
+    if depuis_dt is not None:
+        requete = requete.filter(PdvVisite.created_at >= depuis_dt)
+    if pdv_id is not None:
+        requete = requete.filter(PdvVisite.pdv_id == pdv_id)
+
+    total = requete.count()
+    items = (
+        requete.options(joinedload(PdvVisite.pdv), joinedload(PdvVisite.user))
+        .order_by(desc(PdvVisite.created_at), desc(PdvVisite.id))
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )
+    return {"count": total, "items": [_serialiser_complet(v) for v in items]}
+
+
+@router.get("/visites-pdv/statistiques")
+def statistiques_visites(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Indicateurs consolidés des rapports de visite — encadrement uniquement."""
+    _exiger_encadrement(current_user)
+
+    maintenant = datetime.utcnow()
+    debut_semaine = (maintenant - timedelta(days=maintenant.weekday())).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+
+    total = db.query(func.count(PdvVisite.id)).scalar() or 0
+    cette_semaine = (
+        db.query(func.count(PdvVisite.id))
+        .filter(PdvVisite.created_at >= debut_semaine)
+        .scalar()
+        or 0
+    )
+
+    par_type = {"URGENCE": 0, "INACTIF": 0, "AUTRE": 0}
+    for valeur, nombre in (
+        db.query(PdvVisite.type, func.count(PdvVisite.id))
+        .group_by(PdvVisite.type)
+        .all()
+    ):
+        cle = str(valeur or "AUTRE").upper()
+        par_type[cle if cle in par_type else "AUTRE"] += nombre or 0
+
+    nb_pdv_couverts = (
+        db.query(func.count(func.distinct(PdvVisite.pdv_id))).scalar() or 0
+    )
+
+    superviseurs = (
+        db.query(PDV.superviseur, func.count(PdvVisite.id).label("nb_visites"))
+        .join(PDV, PDV.id == PdvVisite.pdv_id)
+        .filter(PDV.superviseur.isnot(None), func.trim(PDV.superviseur) != "")
+        .group_by(PDV.superviseur)
+        .order_by(desc(func.count(PdvVisite.id)))
+        .all()
+    )
+
+    return {
+        "total": total,
+        "cette_semaine": cette_semaine,
+        "par_type": par_type,
+        "nb_pdv_couverts": nb_pdv_couverts,
+        "nb_superviseurs_actifs": len(superviseurs),
+        "top_superviseurs": [
+            {"superviseur": nom, "nb_visites": nb}
+            for nom, nb in superviseurs[:5]
+        ],
     }
