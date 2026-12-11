@@ -1,3 +1,4 @@
+import * as XLSX from 'xlsx';
 import api from '../services/api';
 import React, { useState, useEffect } from 'react';
 import PDVCell from '../components/common/PDVCell';
@@ -49,18 +50,38 @@ export default function CommissionsPage() {
           <button className="btn-secondary" onClick={() => setRefreshKey(k => k+1)}><RefreshCw size={14}/> Actualiser</button>
           {period && <button className="btn-secondary" onClick={async () => {
             try {
-              const res = await api.get('/commissions/export.xlsx', { params: { period_key: period }, responseType: 'blob' });
-              const url = window.URL.createObjectURL(new Blob([res.data]));
-              const lien = document.createElement('a');
-              lien.href = url;
-              lien.download = `commissions_${period}.xlsx`;
-              document.body.appendChild(lien);
-              lien.click();
-              lien.remove();
-              window.URL.revokeObjectURL(url);
-            } catch (e) {
-              window.alert("Export impossible : " + (e?.response?.status === 401 ? 'session expirée, reconnectez-vous.' : (e?.response?.data?.detail || e.message)));
-            }
+              const entries = await commissionService.entries({ period_key: period, limit: 5000 });
+              const enrich = e => {
+                const reseau = e.montant_reseau || 0;
+                const pdv = e.gere_reversement ? 0 : (e.montant_pdv || 0);
+                return { ...e, commPDG: reseau, commRev: pdv, commReelle: (reseau + pdv) * 0.3 };
+              };
+              const lignes = (entries || []).map(enrich);
+              const groupe = (cle) => {
+                const m = {};
+                lignes.forEach(e => {
+                  const k = e[cle] || '—';
+                  const g = m[k] || { nom: k, pdv: 0, pdg: 0, rev: 0, reelle: 0 };
+                  g.pdv += 1; g.pdg += e.commPDG; g.rev += e.commRev; g.reelle += e.commReelle;
+                  m[k] = g;
+                });
+                return Object.values(m).sort((a, b) => b.pdg - a.pdg);
+              };
+              const zone = groupe('zone').map(g => ({ Zone: g.nom, 'PDV actifs': g.pdv, 'Comm. PDG': Math.round(g.pdg), 'Comm. revendeur': Math.round(g.rev), 'Comm. réelle': Math.round(g.reelle) }));
+              const sup = groupe('superviseur').map(g => ({ Superviseur: g.nom, PDVs: g.pdv, 'Comm. PDG': Math.round(g.pdg), 'Comm. revendeur': Math.round(g.rev), 'Comm. réelle': Math.round(g.reelle) }));
+              const detail = lignes.map(e => ({
+                PDV: e.pdv_nom, 'N° PDV': e.pdv_numero, Type: e.pdv_type,
+                Zone: e.zone || '—', 'Sous-zone': e.sous_zone || '—', Quartier: e.quartier || '—',
+                Gestionnaire: e.gestionnaire || '—', Superviseur: e.superviseur || '—',
+                'Comm. PDG': Math.round(e.commPDG), 'Comm. revendeur': Math.round(e.commRev),
+                'Comm. réelle': Math.round(e.commReelle), 'Reversement géré': e.gere_reversement ? 'Oui' : 'Non',
+              }));
+              const wb = XLSX.utils.book_new();
+              XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(zone), 'Par zone');
+              XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sup), 'Par superviseur');
+              XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(detail), 'Détail PDV');
+              XLSX.writeFile(wb, `commissions_detail_${period}.xlsx`);
+            } catch (err) { window.alert('Export impossible : ' + (err?.message || err)); }
           }}>
             <Download size={14}/> Excel
           </button>}
