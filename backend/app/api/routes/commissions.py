@@ -58,6 +58,7 @@ def analyse_volume(
     period_key: str = Query(..., description="ex: 2026-11"),
     seuil: float = Query(0.6, description="Seuil de rendement vs moyenne (0.1 → 1.0)"),
     commission_max: float = Query(5000, description="Commission réelle agent maximale (F)"),
+    volume_min: float = Query(2000000, description="Volume d'opérations minimum (F)"),
     db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
 ):
     """Analyse « Fort volume, faible commission » (commission réelle agent)."""
@@ -72,12 +73,20 @@ def analyse_volume(
     except (TypeError, ValueError):
         plafond = 5000.0
     # On ne garde QUE les PDV dont la commission réelle agent est <= 5 000 F
-    items = [it for it in (res.get('items') or []) if (it.get('commission_reelle') or 0) <= plafond]
+    try:
+        plancher = float(volume_min)
+    except (TypeError, ValueError):
+        plancher = 2_000_000.0
+    # Gros opérateur (volume élevé) mais faible commission réelle agent
+    items = [it for it in (res.get('items') or [])
+             if (it.get('commission_reelle') or 0) <= plafond
+             and (it.get('volume') or 0) >= plancher]
     res['items'] = items
     res['total_pdv'] = len(items)
     res['total_volume'] = sum((it.get('volume') or 0) for it in items)
     res['total_commission'] = sum((it.get('commission_reelle') or 0) for it in items)
     res['commission_max'] = plafond
+    res['volume_min'] = plancher
     return res
 
 

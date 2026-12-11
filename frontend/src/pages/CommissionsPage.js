@@ -1326,8 +1326,8 @@ function FortVolumeFaibleCommission({ analyse, loading, period, onOpenFiche }) {
                 <th style={{ padding: '10px 12px', textAlign: 'center', color: '#8a8a9a' }}>Type</th>
                 <th style={{ padding: '10px 12px', textAlign: 'left', color: '#8a8a9a' }}>Zone</th>
                 <th style={{ padding: '10px 12px', textAlign: 'left', color: '#8a8a9a' }}>Superviseur</th>
-                <th style={{ padding: '10px 12px', textAlign: 'right', color: '#4a9eff' }}>Montant opérations</th>
-                <th style={{ padding: '10px 12px', textAlign: 'right', color: '#00d68f' }}>Comm. réelle agent</th>
+                <th style={{ padding: '10px 12px', textAlign: 'right', color: '#4a9eff', whiteSpace: 'nowrap' }}>Montant opérations</th>
+                <th style={{ padding: '10px 12px', textAlign: 'right', color: '#00d68f', whiteSpace: 'nowrap' }}>Comm. réelle agent</th>
                 <th style={{ padding: '10px 12px', textAlign: 'right', color: '#FF6900' }}>Rendement %</th>
                 <th style={{ padding: '10px 12px', textAlign: 'right', color: '#8a8a9a' }}>Écart vs moyenne</th>
                 <th style={{ padding: '10px 12px', textAlign: 'center', color: '#8a8a9a' }}>Alerte</th>
@@ -1486,7 +1486,7 @@ function TabDetails({ period, onOpenFiche }) {
 
   const PAGE_SIZE = 20;
 
-  const thD = (col, label, color) => {
+  const thD = (col, label, color, nowrap) => {
     const active = sortD.col === col;
     return (
       <th onClick={() => { setSortD(s => ({ col, dir: s.col === col && s.dir === 'desc' ? 'asc' : 'desc' })); setPage1(1); setPage2(1); }}
@@ -1530,7 +1530,7 @@ function TabDetails({ period, onOpenFiche }) {
               {thD('commPDG',    'Commission PDG',        'var(--success)')}
               {thD('commRev',    'Commission Revendeur',  '#8b5cf6')}
               {thD('commReelle', 'Comm. Réelle PDG',      '#f59e0b')}
-              {thD('volume',     'Montant opérations',    '#4a9eff')}
+              {thD('volume',     'Montant opérations',    '#4a9eff', true)}
               {thD('rendement',  'Rendement %',           '#FF6900')}
               <th style={{ padding: '10px 12px', textAlign: 'center', color: '#8a8a9a' }}>Paiement</th>
             </tr>
