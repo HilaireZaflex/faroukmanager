@@ -57,14 +57,27 @@ def list_entries(
 def analyse_volume(
     period_key: str = Query(..., description="ex: 2026-11"),
     seuil: float = Query(0.6, description="Seuil de rendement vs moyenne (0.1 → 1.0)"),
+    commission_min: float = Query(5000, description="Commission réelle agent minimum (F)"),
     db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
 ):
     """Analyse « Fort volume, faible commission » (commission réelle agent)."""
     f = get_pdv_filters(current_user)
-    return svc.analyse_volume(db, period_key, seuil,
-                              superviseur=f.get('superviseur'),
-                              gestionnaire=f.get('gestionnaire'),
-                              zone=f.get('zone'))
+    res = svc.analyse_volume(db, period_key, seuil,
+                             superviseur=f.get('superviseur'),
+                             gestionnaire=f.get('gestionnaire'),
+                             zone=f.get('zone'))
+    # On ne garde que les PDV dont la commission réelle agent atteint le seuil
+    try:
+        mini = float(commission_min)
+    except (TypeError, ValueError):
+        mini = 5000.0
+    items = [it for it in (res.get('items') or []) if (it.get('commission_reelle') or 0) >= mini]
+    res['items'] = items
+    res['total_pdv'] = len(items)
+    res['total_volume'] = sum((it.get('volume') or 0) for it in items)
+    res['total_commission'] = sum((it.get('commission_reelle') or 0) for it in items)
+    res['commission_min'] = mini
+    return res
 
 
 @router.get("/evolution")

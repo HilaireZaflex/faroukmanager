@@ -1335,7 +1335,7 @@ function FortVolumeFaibleCommission({ analyse, loading, period, onOpenFiche }) {
               </tr>
             </thead>
             <tbody>
-              {signales.map(it => {
+              {visibles.map(it => {
                 const st = ALERTE_STYLES[it.alerte] || ALERTE_STYLES.VERT;
                 return (
                   <tr key={it.pdv_id || it.pdv_numero} style={{ borderBottom: '1px solid var(--border)' }}>
