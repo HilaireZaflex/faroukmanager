@@ -509,9 +509,13 @@ function TabPerformances({ pdv }) {
                     <td style={{ padding: '10px 12px', color: '#8a8a9a' }}>{h.nb_retraits ? `${h.nb_retraits} (${((h.montant_retraits || 0) / 1000000).toFixed(1)}M)` : '—'}</td>
                   )}
                   <td style={{ padding: '10px 12px' }}>
-                    <span style={{ color: (h.taux_variation || 0) >= 0 ? '#00d68f' : '#ff4757', fontWeight: 600 }}>
-                      {(h.taux_variation || 0) >= 0 ? '+' : ''}{(h.taux_variation || 0).toFixed(1)}%
-                    </span>
+                    {h.taux_variation == null ? (
+                      <span style={{ color: '#8a8a9a', fontWeight: 600 }}>—</span>
+                    ) : (
+                      <span style={{ color: h.taux_variation >= 0 ? '#00d68f' : '#ff4757', fontWeight: 600 }}>
+                        {h.taux_variation >= 0 ? '+' : ''}{h.taux_variation.toFixed(1)}%
+                      </span>
+                    )}
                   </td>
                   <td style={{ padding: '10px 12px' }}>
                     <span style={{ fontSize: 11, fontWeight: 600, padding: '3px 8px', borderRadius: 6, background: h.est_actif ? 'rgba(0,214,143,0.15)' : 'rgba(255,71,87,0.15)', color: h.est_actif ? '#00d68f' : '#ff4757' }}>
