@@ -1,3 +1,4 @@
+import api from '../services/api';
 import React, { useState, useEffect } from 'react';
 import PDVCell from '../components/common/PDVCell';
 import { RefreshCw, Download, Upload } from 'lucide-react';
@@ -46,9 +47,23 @@ export default function CommissionsPage() {
             {periods.map(p => <option key={p} value={p}>{p}</option>)}
           </select>
           <button className="btn-secondary" onClick={() => setRefreshKey(k => k+1)}><RefreshCw size={14}/> Actualiser</button>
-          {period && <a className="btn-secondary" href={commissionService.exportUrl(period)} target="_blank" rel="noreferrer">
+          {period && <button className="btn-secondary" onClick={async () => {
+            try {
+              const res = await api.get('/commissions/export.xlsx', { params: { period_key: period }, responseType: 'blob' });
+              const url = window.URL.createObjectURL(new Blob([res.data]));
+              const lien = document.createElement('a');
+              lien.href = url;
+              lien.download = `commissions_${period}.xlsx`;
+              document.body.appendChild(lien);
+              lien.click();
+              lien.remove();
+              window.URL.revokeObjectURL(url);
+            } catch (e) {
+              window.alert("Export impossible : " + (e?.response?.status === 401 ? 'session expirée, reconnectez-vous.' : (e?.response?.data?.detail || e.message)));
+            }
+          }}>
             <Download size={14}/> Excel
-          </a>}
+          </button>}
         </div>
       </div>
 
