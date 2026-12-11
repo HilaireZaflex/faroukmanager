@@ -27,6 +27,7 @@ export default function CommissionsPage() {
   const tabs = [
     { id: 'dashboard',   label: '💰 Dashboard' },
     { id: 'details',     label: '📋 Détail PDV' },
+    { id: 'faible_commission', label: '💸 Faible commission' },
     { id: 'evolution',   label: '📈 Évolution' },
     { id: 'top',         label: '🏆 Top PDV' },
     { id: 'pareto',      label: '📊 Rapport Pareto' },
@@ -102,6 +103,7 @@ export default function CommissionsPage() {
         <>
           {activeTab === 'dashboard'    && <TabDashboard key={`d-${period}-${refreshKey}`} period={period} onOpenFiche={setFichePDV}/>}
           {activeTab === 'details'      && <TabDetails key={`e-${period}-${refreshKey}`} period={period} onOpenFiche={setFichePDV}/>}
+          {activeTab === 'faible_commission' && <TabFaibleCommission key={`fc-${period}-${refreshKey}`} period={period} onOpenFiche={setFichePDV}/>}
           {activeTab === 'evolution'    && <TabEvolution key={`ev-${refreshKey}`}/>}
           {activeTab === 'top'          && <TabTop key={`t-${period}-${refreshKey}`} period={period} onOpenFiche={setFichePDV}/>}
           {activeTab === 'pareto'       && <TabPareto key={`p-${period}-${refreshKey}`} period={period}/>}
@@ -1389,6 +1391,315 @@ function FortVolumeFaibleCommission({ analyse, loading, period, onOpenFiche }) {
             </tbody>
           </table>
         </div>
+      )}
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ONGLET DÉDIÉ : 💸 FAIBLE COMMISSION (dépôts cash-in vs retraits cash-out)
+// Commission réelle agent = (part réseau + part PDV) × 30 %
+// Un PDV à fort volume mais fortement « cash-in » génère beaucoup de volume
+// sans commission : on expose donc la structure dépôts / retraits.
+// ─────────────────────────────────────────────────────────────────────────────
+const FC_COLONNES = [
+  'PDV', 'Type', 'Zone', 'Superviseur',
+  'Dépôts (cash-in)', 'Retraits (cash-out)', 'Part cash-out %',
+  'Comm. réelle agent', 'Rendement cash-out %', 'Écart vs moyenne', 'Alerte',
+];
+
+const FC_PAGE_SIZE = 50;
+
+const fcFCFA = (n) => (n === null || n === undefined || Number.isNaN(Number(n))
+  ? '—'
+  : `${Math.round(Number(n)).toLocaleString('fr-FR')} F`);
+
+const fcPct = (n, digits = 2) => (n === null || n === undefined || Number.isNaN(Number(n))
+  ? '—'
+  : `${Number(n).toLocaleString('fr-FR', { minimumFractionDigits: digits, maximumFractionDigits: digits })} %`);
+
+const fcEcart = (n) => (n === null || n === undefined || Number.isNaN(Number(n))
+  ? '—'
+  : `${Number(n) > 0 ? '+' : ''}${Math.round(Number(n)).toLocaleString('fr-FR')} F`);
+
+const fcNum = (v, def) => {
+  const n = parseFloat(String(v === null || v === undefined ? '' : v)
+    .replace(/[\s\u00a0]/g, '').replace(',', '.'));
+  return Number.isFinite(n) ? n : def;
+};
+
+function TabFaibleCommission({ period, onOpenFiche }) {
+  // `applied` = filtres réellement envoyés au backend ; `draft` = saisie en cours
+  const [applied, setApplied] = useState({ volume_min: 2000000, commission_max: 5000, part_cashout_max: 20 });
+  const [draft, setDraft]     = useState({ volume_min: '2000000', commission_max: '5000', part_cashout_max: '20' });
+  const [page, setPage]       = useState(1);
+
+  const { data, isLoading, isFetching, isError, error } = useQuery(
+    ['commissions-faible-commission', period,
+      applied.volume_min, applied.commission_max, applied.part_cashout_max],
+    () => commissionService.faibleCommission({
+      period_key: period,
+      volume_min: applied.volume_min,
+      commission_max: applied.commission_max,
+      part_cashout_max: applied.part_cashout_max,
+      skip: 0, limit: 500,
+    }),
+    { enabled: !!period, staleTime: 60000, retry: 1, keepPreviousData: true }
+  );
+
+  const items  = (data && data.items) || [];
+  const count  = data && data.count !== undefined && data.count !== null ? data.count : items.length;
+  const totalPages = Math.max(1, Math.ceil(items.length / FC_PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const debut = (currentPage - 1) * FC_PAGE_SIZE;
+  const visibles = items.slice(debut, debut + FC_PAGE_SIZE);
+
+  const appliquer = () => {
+    setApplied({
+      volume_min: fcNum(draft.volume_min, applied.volume_min),
+      commission_max: fcNum(draft.commission_max, applied.commission_max),
+      part_cashout_max: fcNum(draft.part_cashout_max, applied.part_cashout_max),
+    });
+    setPage(1);
+  };
+
+  // Entrée clavier = Appliquer (comportement attendu d'une barre de filtres)
+  const onKeyDown = (e) => { if (e.key === 'Enter') { e.preventDefault(); appliquer(); } };
+
+  const kpis = [
+    { label: 'PDV concernés', value: `${count}`, color: '#ef4444' },
+    { label: 'Volume total', value: fcFCFA(data?.total_volume || 0), color: '#4a9eff',
+      sub: `dont dépôts ${fcFCFA(data?.total_depots || 0)}` },
+    { label: 'Retraits totaux', value: fcFCFA(data?.total_retraits || 0), color: '#FF6900' },
+    { label: 'Commission réelle totale', value: fcFCFA(data?.total_commission || 0), color: '#00d68f',
+      sub: data?.moyenne_commission != null ? `moyenne périmètre ${fcFCFA(data.moyenne_commission)}` : undefined },
+  ];
+
+  const exporter = () => {
+    if (!items.length) return;
+    const lignes = items.map(it => [
+      `${it.pdv_numero || ''}${it.pdv_nom ? ` — ${it.pdv_nom}` : ''}`.trim(),
+      it.pdv_type || '',
+      it.zone || '',
+      it.superviseur || '',
+      Math.round(it.depots || 0),
+      Math.round(it.retraits || 0),
+      it.part_cashout != null ? Math.round(it.part_cashout * 100) / 100 : '',
+      Math.round(it.commission_reelle || 0),
+      it.rendement_cashout != null ? Math.round(it.rendement_cashout * 10000) / 10000 : '',
+      it.ecart_moyenne != null ? Math.round(it.ecart_moyenne * 100) / 100 : '',
+      it.alerte || '',
+    ]);
+    const ws = XLSX.utils.aoa_to_sheet([FC_COLONNES, ...lignes]);
+    ws['!cols'] = FC_COLONNES.map((c, i) => ({ wch: i === 0 ? 36 : Math.max(14, c.length + 2) }));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Faible commission');
+    XLSX.writeFile(wb, `faible_commission_${period || 'export'}.xlsx`);
+  };
+
+  const inputStyle = {
+    width: 130, padding: '7px 10px', background: 'var(--bg-card)',
+    border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)',
+    color: 'var(--text-primary)', fontSize: 13,
+  };
+  const labelStyle = { display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11, color: '#8a8a9a', textTransform: 'uppercase', letterSpacing: 0.3 };
+
+  return (
+    <div className="card" style={{
+      background: 'var(--bg-card)', border: '1px solid var(--border)',
+      borderLeft: '4px solid #FF6900', borderRadius: 'var(--radius-sm)',
+      padding: '16px 18px', marginBottom: 16,
+    }}>
+      {/* En-tête */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
+        <div>
+          <div style={{ fontSize: 15, fontWeight: 800, color: 'var(--text-primary)' }}>
+            💸 Faible commission — fort volume, commission réelle agent minimale
+          </div>
+          <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 3 }}>
+            Commission réelle agent = (part réseau + part PDV) × 30 % · volume = dépôts + retraits ·
+            rendement cash-out = commission réelle / retraits
+          </div>
+        </div>
+        <button
+          className="btn btn-ghost btn-sm"
+          onClick={exporter}
+          disabled={!items.length}
+          title="Exporter les PDV affichés (tous filtres appliqués)"
+          style={{
+            color: '#FF6900', fontWeight: 700, border: '1px solid rgba(255,105,0,0.4)',
+            opacity: items.length ? 1 : 0.5, whiteSpace: 'nowrap',
+          }}
+        >
+          ⬇️ Export Excel
+        </button>
+      </div>
+
+      {/* KPI */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))', gap: 10, marginBottom: 16 }}>
+        {kpis.map(k => (
+          <div key={k.label} style={{
+            background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border)',
+            borderRadius: 8, padding: '10px 12px',
+          }}>
+            <div style={{ fontSize: 10.5, color: '#8a8a9a', textTransform: 'uppercase', letterSpacing: 0.3 }}>{k.label}</div>
+            <div style={{ fontSize: 18, fontWeight: 800, color: k.color, marginTop: 3, whiteSpace: 'nowrap' }}>{k.value}</div>
+            {k.sub && <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 2 }}>{k.sub}</div>}
+          </div>
+        ))}
+      </div>
+
+      {/* Filtres */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'flex-end', marginBottom: 14 }}>
+        <label style={labelStyle}>
+          Volume min (F)
+          <input type="number" min="0" step="100000" value={draft.volume_min}
+            onChange={e => setDraft(d => ({ ...d, volume_min: e.target.value }))}
+            onKeyDown={onKeyDown} style={inputStyle}/>
+        </label>
+        <label style={labelStyle}>
+          Commission max (F)
+          <input type="number" min="0" step="1000" value={draft.commission_max}
+            onChange={e => setDraft(d => ({ ...d, commission_max: e.target.value }))}
+            onKeyDown={onKeyDown} style={inputStyle}/>
+        </label>
+        <label style={labelStyle}>
+          Part cash-out max (%)
+          <input type="number" min="0" max="100" step="1" value={draft.part_cashout_max}
+            onChange={e => setDraft(d => ({ ...d, part_cashout_max: e.target.value }))}
+            onKeyDown={onKeyDown} style={inputStyle}/>
+        </label>
+        <button className="btn" onClick={appliquer}
+          style={{
+            background: '#FF6900', color: '#fff', fontWeight: 700, border: 'none',
+            padding: '8px 16px', borderRadius: 'var(--radius-sm)', cursor: 'pointer',
+          }}>
+          Appliquer
+        </button>
+        <span style={{ fontSize: 11.5, color: 'var(--text-muted)', marginLeft: 'auto' }}>
+          {isFetching && !isLoading ? 'Mise à jour…' : `${count} PDV retenu(s)`}
+        </span>
+      </div>
+
+      {/* Tableau */}
+      {isLoading ? (
+        <div className="loading-state" style={{ padding: 16 }}>Chargement des PDV à faible commission…</div>
+      ) : isError ? (
+        <div className="empty-state" style={{ padding: 16 }}>
+          ⚠ Erreur lors du chargement : {error?.message || 'réponse invalide du serveur'}
+        </div>
+      ) : items.length === 0 ? (
+        <div style={{ padding: '24px 12px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
+          Aucun PDV ne correspond aux filtres
+        </div>
+      ) : (
+        <>
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+              <thead>
+                <tr>
+                  <th style={{ padding: '10px 12px', textAlign: 'left', color: '#8a8a9a', whiteSpace: 'nowrap' }}>PDV</th>
+                  <th style={{ padding: '10px 12px', textAlign: 'center', color: '#8a8a9a' }}>Type</th>
+                  <th style={{ padding: '10px 12px', textAlign: 'left', color: '#8a8a9a' }}>Zone</th>
+                  <th style={{ padding: '10px 12px', textAlign: 'left', color: '#8a8a9a' }}>Superviseur</th>
+                  <th style={{ padding: '10px 12px', textAlign: 'right', color: '#4a9eff', whiteSpace: 'nowrap' }}>Dépôts (cash-in)</th>
+                  <th style={{ padding: '10px 12px', textAlign: 'right', color: '#FF6900', whiteSpace: 'nowrap' }}>Retraits (cash-out)</th>
+                  <th style={{ padding: '10px 12px', textAlign: 'right', color: '#FF6900', whiteSpace: 'nowrap' }}>Part cash-out %</th>
+                  <th style={{ padding: '10px 12px', textAlign: 'right', color: '#00d68f', whiteSpace: 'nowrap' }}>Comm. réelle agent</th>
+                  <th style={{ padding: '10px 12px', textAlign: 'right', color: '#00d68f', whiteSpace: 'nowrap' }}>Rendement cash-out %</th>
+                  <th style={{ padding: '10px 12px', textAlign: 'right', color: '#8a8a9a', whiteSpace: 'nowrap' }}>Écart vs moyenne</th>
+                  <th style={{ padding: '10px 12px', textAlign: 'center', color: '#8a8a9a' }}>Alerte</th>
+                  <th style={{ padding: '10px 12px', textAlign: 'center', color: '#8a8a9a' }}>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibles.map((it, i) => {
+                  const st = ALERTE_STYLES[it.alerte] || ALERTE_STYLES.VERT;
+                  return (
+                    <tr key={it.pdv_id || it.pdv_numero || i} style={{ borderBottom: '1px solid var(--border)' }}>
+                      <td style={{ padding: '10px 12px' }}>
+                        <PDVCell numero={it.pdv_numero} nom={it.pdv_nom} />
+                      </td>
+                      <td style={{ padding: '10px 12px', textAlign: 'center' }}>
+                        <span className="status-badge" style={{ background: TYPE_COLORS[it.pdv_type] || '#6b7280' }}>
+                          {it.pdv_type || '—'}
+                        </span>
+                      </td>
+                      <td style={{ padding: '10px 12px', whiteSpace: 'nowrap' }}>
+                        <div style={{ fontSize: 12 }}>{it.zone || '—'}</div>
+                        <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{it.quartier || '—'}</div>
+                      </td>
+                      <td style={{ padding: '10px 12px', fontSize: 12, whiteSpace: 'nowrap' }}>{it.superviseur || '—'}</td>
+                      <td style={{ padding: '10px 12px', textAlign: 'right', color: '#4a9eff', fontWeight: 700, whiteSpace: 'nowrap' }}>
+                        {fcFCFA(it.depots)}
+                      </td>
+                      <td style={{ padding: '10px 12px', textAlign: 'right', color: '#FF6900', fontWeight: 700, whiteSpace: 'nowrap' }}>
+                        {fcFCFA(it.retraits)}
+                      </td>
+                      <td style={{ padding: '10px 12px', textAlign: 'right', fontWeight: 800, color: st.color, whiteSpace: 'nowrap' }}>
+                        {fcPct(it.part_cashout, 2)}
+                      </td>
+                      <td style={{ padding: '10px 12px', textAlign: 'right', color: '#00d68f', fontWeight: 700, whiteSpace: 'nowrap' }}>
+                        {fcFCFA(it.commission_reelle)}
+                      </td>
+                      <td style={{ padding: '10px 12px', textAlign: 'right', color: '#8a8a9a', whiteSpace: 'nowrap' }}>
+                        {fcPct(it.rendement_cashout, 2)}
+                      </td>
+                      <td style={{
+                        padding: '10px 12px', textAlign: 'right', fontWeight: 700, whiteSpace: 'nowrap',
+                        color: it.ecart_moyenne == null ? 'var(--text-muted)'
+                          : (it.ecart_moyenne < 0 ? 'var(--danger)' : 'var(--success)'),
+                      }}>
+                        {fcEcart(it.ecart_moyenne)}
+                      </td>
+                      <td style={{ padding: '10px 12px', textAlign: 'center' }}>
+                        <span className="status-badge" style={{ background: st.background, color: st.color, border: `1px solid ${st.color}`, whiteSpace: 'nowrap' }}>
+                          {st.emoji} {it.alerte}
+                        </span>
+                      </td>
+                      <td style={{ padding: '10px 12px', textAlign: 'center' }}>
+                        <button
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => onOpenFiche && onOpenFiche({ numero: it.pdv_numero, nom: it.pdv_nom })}
+                          style={{ color: '#FF6900', fontWeight: 700, whiteSpace: 'nowrap' }}
+                        >
+                          Voir la fiche
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Pagination : 50 par page */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', justifyContent: 'space-between', marginTop: 12 }}>
+            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              {debut + 1}–{debut + visibles.length} sur {count}
+              {items.length < count && (
+                <span style={{ marginLeft: 8, color: '#8a8a9a' }}>
+                  ({items.length} premiers affichés — affinez les filtres)
+                </span>
+              )}
+            </span>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <button className="btn btn-ghost btn-sm" disabled={currentPage <= 1}
+                onClick={() => setPage(Math.max(1, currentPage - 1))}
+                style={{ border: '1px solid var(--border)', opacity: currentPage <= 1 ? 0.5 : 1 }}>
+                ← Précédent
+              </button>
+              <span style={{ fontSize: 12, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                page {currentPage} / {totalPages}
+              </span>
+              <button className="btn btn-ghost btn-sm" disabled={currentPage >= totalPages}
+                onClick={() => setPage(Math.min(totalPages, currentPage + 1))}
+                style={{ border: '1px solid var(--border)', opacity: currentPage >= totalPages ? 0.5 : 1 }}>
+                Suivant →
+              </button>
+            </div>
+          </div>
+        </>
       )}
     </div>
   );

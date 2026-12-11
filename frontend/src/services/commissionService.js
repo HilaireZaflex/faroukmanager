@@ -17,6 +17,8 @@ export const commissionService = {
   topPdvs:    (p, n, t)=> api.get(`${base}/top-pdvs`, { params: { period_key: p, n, ...(t ? { pdv_type: t } : {}) } }).then(r => r.data),
   // Analyse « Fort volume, faible commission » (commission réelle agent)
   analyseVolume: (p, seuil) => api.get(`${base}/analyse-volume`, { params: { period_key: p, ...(seuil != null ? { seuil } : {}) } }).then(r => r.data),
+  // Onglet « 💸 Faible commission » : fort volume, faible commission réelle agent
+  faibleCommission: (params) => api.get(`${base}/faible-commission`, { params }).then(r => r.data),
   exportUrl:  (p, t)   => `${api.defaults.baseURL}${base}/export.xlsx?period_key=${p}${t ? `&pdv_type=${t}` : ''}`,
   import:     (formData) => api.post(`${base}/import`, formData, { headers: { 'Content-Type': 'multipart/form-data' } }).then(r => r.data),
 };

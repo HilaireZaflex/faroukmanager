@@ -90,6 +90,34 @@ def analyse_volume(
     return res
 
 
+@router.get("/faible-commission")
+def faible_commission(
+    period_key: str = Query(..., description="ex: 2026-04"),
+    volume_min: float = Query(2000000, description="Volume d'opérations minimum (F)"),
+    commission_max: float = Query(5000, description="Commission réelle agent maximale (F)"),
+    part_cashout_max: float = Query(20, description="Part des retraits (cash-out) maximale (%)"),
+    skip: int = 0,
+    limit: int = Query(100, description="Taille de page (max 500)"),
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Analyse « 💸 Faible commission » : fort volume, faible commission réelle agent.
+
+    Dépôts (cash-in) / retraits (cash-out) viennent de MonthlyPerformance pour le
+    mois de `period_key`. Les PDV retenus sont ceux dont le volume atteint
+    `volume_min`, dont la commission réelle agent ne dépasse pas
+    `commission_max` et dont la part de cash-out ne dépasse pas
+    `part_cashout_max`. Tri par volume décroissant, pagination skip/limit.
+    """
+    f = get_pdv_filters(current_user)
+    return svc.faible_commission(
+        db, period_key, volume_min, commission_max, part_cashout_max,
+        skip, limit,
+        superviseur=f.get('superviseur'),
+        gestionnaire=f.get('gestionnaire'),
+        zone=f.get('zone'),
+    )
+
+
 @router.get("/evolution")
 def evolution(
     n_periods: int = 6,

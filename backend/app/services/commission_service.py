@@ -965,6 +965,219 @@ def analyse_volume(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# ANALYSE « FAIBLE COMMISSION » (dépôts cash-in / retraits cash-out)
+# ─────────────────────────────────────────────────────────────────────────────
+# Un PDV à FORT VOLUME mais FAIBLE COMMISSION RÉELLE AGENT est d'autant plus
+# pénalisant qu'il travaille surtout en DÉPÔTS (cash-in) : les dépôts font du
+# volume sans générer de commission, seuls les retraits (cash-out) en génèrent.
+#
+#   commission_reelle_agent = (montant_reseau + (0 si gere_reversement sinon montant_pdv)) × 0.30
+#   volume                  = montant_depots + montant_retraits
+#   part_cashout            = montant_retraits / volume × 100
+#   rendement_cashout       = commission_reelle_agent / montant_retraits × 100  (None si retraits = 0)
+#   ecart_moyenne           = commission_reelle_agent − moyenne des commissions du périmètre (F)
+#
+# Un PDV est retenu si : volume >= volume_min, commission_reelle <= commission_max
+# et part_cashout <= part_cashout_max. Alerte : ROUGE si part_cashout <= 10 %,
+# ORANGE si <= 20 %, VERT au-delà.
+FAIBLE_COMMISSION_LIMITE_MAX = 500
+
+
+def _faible_commission_empty(
+    period_key: str,
+    volume_min: float,
+    commission_max: float,
+    part_cashout_max: float,
+) -> Dict[str, Any]:
+    return {
+        "periode": period_key,
+        "filtres": {
+            "volume_min": volume_min,
+            "commission_max": commission_max,
+            "part_cashout_max": part_cashout_max,
+        },
+        "count": 0,
+        "total_volume": 0.0,
+        "total_depots": 0.0,
+        "total_retraits": 0.0,
+        "total_commission": 0.0,
+        "moyenne_commission": 0.0,
+        "items": [],
+    }
+
+
+def _to_float(value: Any, default: float) -> float:
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return default
+    # NaN / inf : on retombe sur la valeur par défaut
+    if f != f or f in (float("inf"), float("-inf")):
+        return default
+    return f
+
+
+def faible_commission(
+    db: Session,
+    period_key: str,
+    volume_min: float = 2_000_000.0,
+    commission_max: float = 5_000.0,
+    part_cashout_max: float = 20.0,
+    skip: int = 0,
+    limit: int = 100,
+    superviseur: Optional[str] = None,
+    gestionnaire: Optional[str] = None,
+    zone: Optional[str] = None,
+) -> Dict[str, Any]:
+    """PDV à fort volume mais faible commission réelle agent.
+
+    Le volume et la part de cash-out viennent de `MonthlyPerformance` (mois de
+    `period_key`) ; la commission réelle agent vient de `commission_entries`
+    (via `list_entries`, donc avec la géographie ACTUELLE des PDV).
+
+    `moyenne_commission` est la moyenne des commissions réelles des PDV du
+    périmètre (période + filtres de rôle), toutes lignes confondues : elle sert
+    de référence à `ecart_moyenne`. Les totaux (`total_*`) et `count` portent
+    sur les lignes RETENUES, avant pagination.
+    """
+    volume_min = _to_float(volume_min, 2_000_000.0)
+    commission_max = _to_float(commission_max, 5_000.0)
+    part_cashout_max = _to_float(part_cashout_max, 20.0)
+
+    def _int(value: Any, default: int) -> int:
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return default
+
+    limite = max(0, min(_int(limit, 100), FAIBLE_COMMISSION_LIMITE_MAX))
+    decalage = max(0, _int(skip, 0))
+
+    vide = _faible_commission_empty(period_key, volume_min, commission_max, part_cashout_max)
+
+    # Période "AAAA-MM" → (année, mois) ; période vide / invalide → enveloppe vide
+    try:
+        annee_str, mois_str = str(period_key or "").split("-")[:2]
+        annee, mois = int(annee_str), int(mois_str)
+    except (TypeError, ValueError):
+        return vide
+
+    entries = list_entries(
+        db, period_key, limit=5000,
+        superviseur=superviseur, gestionnaire=gestionnaire, zone=zone,
+    )
+    if not entries:
+        return vide
+
+    numeros = sorted({str(e["pdv_numero"]) for e in entries if e.get("pdv_numero")})
+    pdv_map: Dict[str, PDV] = {}
+    if numeros:
+        for p in db.query(PDV).filter(PDV.numero_pdv.in_(numeros)).all():
+            pdv_map[str(p.numero_pdv)] = p
+
+    # Performances mensuelles du mois demandé (une ligne par PDV ; la dernière gagne)
+    perf_map: Dict[int, MonthlyPerformance] = {}
+    pdv_ids = [p.id for p in pdv_map.values() if p.id is not None]
+    if pdv_ids:
+        rows = db.query(MonthlyPerformance).filter(
+            MonthlyPerformance.pdv_id.in_(pdv_ids),
+            MonthlyPerformance.annee == annee,
+            MonthlyPerformance.mois == mois,
+        ).all()
+        for r in rows:
+            perf_map[r.pdv_id] = r
+
+    lignes: List[Dict[str, Any]] = []
+    for e in entries:
+        numero = str(e.get("pdv_numero") or "")
+        pdv = pdv_map.get(numero)
+        perf = perf_map.get(pdv.id) if pdv is not None else None
+
+        montant_reseau = float(e.get("montant_reseau") or 0)
+        part_pdv = 0.0 if e.get("gere_reversement") else float(e.get("montant_pdv") or 0)
+        commission_reelle = round((montant_reseau + part_pdv) * TAUX_COMMISSION_AGENT, 2)
+
+        depots = round(float(getattr(perf, "montant_depots", 0) or 0), 2) if perf else 0.0
+        retraits = round(float(getattr(perf, "montant_retraits", 0) or 0), 2) if perf else 0.0
+        volume = round(depots + retraits, 2)
+
+        # Volume nul → part de cash-out indéterminable (division par zéro)
+        part_cashout_raw = (retraits / volume * 100) if volume > 0 else None
+        # Commission réelle agent rapportée aux retraits (cash-out)
+        rendement_cashout = (round(commission_reelle / retraits * 100, 4)
+                             if retraits > 0 else None)
+
+        lignes.append({
+            "pdv_id": (pdv.id if pdv is not None else e.get("pdv_id")),
+            "pdv_numero": e.get("pdv_numero"),
+            "pdv_nom": e.get("pdv_nom"),
+            "pdv_type": e.get("pdv_type"),
+            "zone": e.get("zone"),
+            "sous_zone": e.get("sous_zone"),
+            "quartier": e.get("quartier"),
+            # Repli sur la fiche PDV si la copie stockée à l'import est vide
+            "gestionnaire": e.get("gestionnaire") or (pdv.gestionnaire if pdv is not None else None),
+            "superviseur": e.get("superviseur") or (pdv.superviseur if pdv is not None else None),
+            "depots": depots,
+            "retraits": retraits,
+            "volume": volume,
+            "part_cashout_raw": part_cashout_raw,
+            "part_cashout": round(part_cashout_raw, 2) if part_cashout_raw is not None else None,
+            "commission_reelle": commission_reelle,
+            "rendement_cashout": rendement_cashout,
+        })
+
+    # Moyenne des commissions réelles des PDV du périmètre (référence de l'écart)
+    moyenne_commission = (round(sum(l["commission_reelle"] for l in lignes) / len(lignes), 2)
+                          if lignes else 0.0)
+
+    retenues: List[Dict[str, Any]] = []
+    for l in lignes:
+        part = l["part_cashout_raw"]
+        if part is None:
+            continue  # volume nul : ni part de cash-out ni rendement exploitables
+        if l["volume"] < volume_min:
+            continue
+        if l["commission_reelle"] > commission_max:
+            continue
+        if part > part_cashout_max:
+            continue
+
+        if part <= 10:
+            alerte = "ROUGE"
+        elif part <= 20:
+            alerte = "ORANGE"
+        else:
+            alerte = "VERT"
+
+        l["alerte"] = alerte
+        l["ecart_moyenne"] = round(l["commission_reelle"] - moyenne_commission, 2)
+        l.pop("part_cashout_raw", None)
+        retenues.append(l)
+
+    # Tri : volume décroissant
+    retenues.sort(key=lambda it: -(it.get("volume") or 0))
+
+    page = retenues[decalage:decalage + limite] if limite else []
+
+    return {
+        "periode": period_key,
+        "filtres": {
+            "volume_min": volume_min,
+            "commission_max": commission_max,
+            "part_cashout_max": part_cashout_max,
+        },
+        "count": len(retenues),
+        "total_volume": round(sum(l["volume"] for l in retenues), 2),
+        "total_depots": round(sum(l["depots"] for l in retenues), 2),
+        "total_retraits": round(sum(l["retraits"] for l in retenues), 2),
+        "total_commission": round(sum(l["commission_reelle"] for l in retenues), 2),
+        "moyenne_commission": moyenne_commission,
+        "items": page,
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # ÉVOLUTION MULTI-PÉRIODES
 # ─────────────────────────────────────────────────────────────────────────────
 def evolution(db: Session, n_periods: int = 6,
