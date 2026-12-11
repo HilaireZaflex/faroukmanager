@@ -30,6 +30,12 @@ from app.models.commission import (
     TYPE_GERE_REVERSEMENT, TAUX_RESEAU, TAUX_PDV,
 )
 from app.models.pdv import PDV
+from app.models.performance import MonthlyPerformance
+
+# Taux de la commission réelle de l'agent (part réseau + part PDV) × 30 %.
+# Formule identique au frontend (frontend/src/pages/CommissionsPage.js) :
+#   commission_reelle_agent = (montant_reseau + part_pdv) × 0.3
+TAUX_COMMISSION_AGENT = 0.30
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -745,7 +751,8 @@ def _entry_to_dict(e: CommissionEntry,
     commission_nette = round((e.montant_reseau or 0) + reste, 2)
 
     return {
-        "id": e.id, "pdv_numero": e.pdv_numero, "pdv_nom": pdv_nom,
+        "id": e.id, "pdv_id": e.pdv_id,
+        "pdv_numero": e.pdv_numero, "pdv_nom": pdv_nom,
         "pdv_type": e.pdv_type.value, "quartier": quartier,
         "zone": zone, "sous_zone": sous_zone,
         "gestionnaire": e.gestionnaire, "superviseur": e.superviseur,
@@ -762,6 +769,188 @@ def _entry_to_dict(e: CommissionEntry,
         "montant_reverse": montant_reverse,
         "montant_reste_a_reverser": reste,
         "date_reversement": e.date_reversement.isoformat() if e.date_reversement else None,
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ANALYSE « FORT VOLUME, FAIBLE COMMISSION »
+# ─────────────────────────────────────────────────────────────────────────────
+def _median(vals: List[float]) -> float:
+    """Médiane sans dépendance externe (listes vides → 0)."""
+    if not vals:
+        return 0.0
+    s = sorted(vals)
+    n = len(s)
+    mid = n // 2
+    if n % 2 == 1:
+        return float(s[mid])
+    return (float(s[mid - 1]) + float(s[mid])) / 2.0
+
+
+def _volume_perf(p: Optional[MonthlyPerformance]) -> Optional[float]:
+    """Volume d'opérations d'un PDV pour le mois.
+
+    `montant_transaction` (dépôts + retraits) est la référence ; on retombe sur
+    l'ancien champ `ca` s'il est nul / absent. `None` = pas de performance
+    mensuelle du tout pour ce PDV sur ce mois.
+    """
+    if p is None:
+        return None
+    v = p.montant_transaction
+    if v is None or float(v) == 0:
+        v = p.ca
+    if v is None:
+        return 0.0
+    return float(v)
+
+
+def analyse_volume(
+    db: Session,
+    period_key: str,
+    seuil: float = 0.6,
+    superviseur: Optional[str] = None,
+    gestionnaire: Optional[str] = None,
+    zone: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Analyse « Fort volume, faible commission » du réseau pour une période.
+
+    On croise la commission RÉELLE AGENT (jamais la commission PDG) avec le
+    volume d'opérations mensuel du PDV :
+
+        part_pdv             = 0 si gere_reversement sinon montant_pdv
+        commission_reelle    = (montant_reseau + part_pdv) × 0.3
+        volume               = MonthlyPerformance.montant_transaction (fallback ca)
+        rendement            = commission_reelle / volume × 100   (None si volume nul)
+
+    La moyenne de rendement est pondérée par le volume (Σ commissions / Σ volumes).
+    Un PDV est « fort volume / faible commission » quand son volume est au moins
+    la médiane du réseau ET que son rendement passe sous `moyenne × seuil`.
+    """
+    # Seuil borné entre 0.1 et 1.0 (tolérant aux valeurs aberrantes)
+    try:
+        seuil = float(seuil)
+    except (TypeError, ValueError):
+        seuil = 0.6
+    seuil = max(0.1, min(1.0, seuil))
+
+    result_empty: Dict[str, Any] = {
+        "periode": period_key, "moyenne_rendement": 0.0, "mediane_volume": 0.0,
+        "total_pdv": 0, "total_volume": 0.0, "total_commission": 0.0,
+        "items": [],
+    }
+
+    # Période "AAAA-MM" → (année, mois)
+    try:
+        annee_str, mois_str = str(period_key).split("-")[:2]
+        annee, mois = int(annee_str), int(mois_str)
+    except (TypeError, ValueError):
+        return result_empty
+
+    entries = list_entries(
+        db, period_key, limit=5000,
+        superviseur=superviseur, gestionnaire=gestionnaire, zone=zone,
+    )
+    if not entries:
+        return result_empty
+
+    numeros = sorted({str(e["pdv_numero"]) for e in entries if e.get("pdv_numero")})
+    pdv_map: Dict[str, PDV] = {}
+    if numeros:
+        for p in db.query(PDV).filter(PDV.numero_pdv.in_(numeros)).all():
+            pdv_map[str(p.numero_pdv)] = p
+
+    # Performances mensuelles du mois demandé (une ligne par PDV ; la dernière gagne)
+    perf_map: Dict[int, MonthlyPerformance] = {}
+    pdv_ids = [p.id for p in pdv_map.values() if p.id is not None]
+    if pdv_ids:
+        rows = db.query(MonthlyPerformance).filter(
+            MonthlyPerformance.pdv_id.in_(pdv_ids),
+            MonthlyPerformance.annee == annee,
+            MonthlyPerformance.mois == mois,
+        ).all()
+        for r in rows:
+            perf_map[r.pdv_id] = r
+
+    items: List[Dict[str, Any]] = []
+    for e in entries:
+        numero = str(e.get("pdv_numero") or "")
+        pdv = pdv_map.get(numero)
+        perf = perf_map.get(pdv.id) if pdv is not None else None
+
+        montant_reseau = float(e.get("montant_reseau") or 0)
+        part_pdv = 0.0 if e.get("gere_reversement") else float(e.get("montant_pdv") or 0)
+        commission_reelle = round((montant_reseau + part_pdv) * TAUX_COMMISSION_AGENT, 2)
+
+        volume = _volume_perf(perf)
+        rendement = round(commission_reelle / volume * 100, 4) if volume else None
+
+        items.append({
+            "pdv_id": (pdv.id if pdv is not None else e.get("pdv_id")),
+            "pdv_numero": e.get("pdv_numero"),
+            "pdv_nom": e.get("pdv_nom"),
+            "pdv_type": e.get("pdv_type"),
+            "zone": e.get("zone"),
+            "sous_zone": e.get("sous_zone"),
+            "quartier": e.get("quartier"),
+            # Repli sur la fiche PDV si la copie stockée à l'import est vide
+            "gestionnaire": e.get("gestionnaire") or (pdv.gestionnaire if pdv is not None else None),
+            "superviseur": e.get("superviseur") or (pdv.superviseur if pdv is not None else None),
+            "volume": round(volume, 2) if volume is not None else None,
+            "commission_reelle": commission_reelle,
+            "rendement": rendement,
+        })
+
+    # ── Agrégats réseau ───────────────────────────────────────────────────────
+    volumes_positifs = [i["volume"] for i in items if i["volume"] and i["volume"] > 0]
+    total_volume = round(sum(volumes_positifs), 2)
+    total_commission = round(sum(i["commission_reelle"] for i in items), 2)
+
+    # Moyenne pondérée par le volume sur les PDV qui ont un volume exploitable
+    comm_avec_volume = sum(
+        i["commission_reelle"] for i in items if i["volume"] and i["volume"] > 0
+    )
+    # Valeur non arrondie pour les comparaisons (les rendements sont souvent < 1 %)
+    moyenne_raw = (comm_avec_volume / total_volume * 100) if total_volume > 0 else 0.0
+    moyenne_rendement = round(moyenne_raw, 4)
+    mediane_raw = _median(volumes_positifs)
+    mediane_volume = round(mediane_raw, 2)
+
+    # ── Alertes + marquage « fort volume, faible commission » ────────────────
+    for i in items:
+        r = i["rendement"]
+        if r is None:
+            i["ecart_moyenne"] = None
+            i["alerte"] = "VERT"
+            i["fort_volume_faible_commission"] = False
+            continue
+
+        i["ecart_moyenne"] = round(r - moyenne_raw, 4)
+        if moyenne_raw > 0 and r < moyenne_raw * 0.5:
+            i["alerte"] = "ROUGE"
+        elif moyenne_raw > 0 and r < moyenne_raw * 0.8:
+            i["alerte"] = "ORANGE"
+        else:
+            i["alerte"] = "VERT"
+
+        i["fort_volume_faible_commission"] = bool(
+            mediane_raw > 0
+            and i["volume"] is not None
+            and i["volume"] >= mediane_raw
+            and moyenne_raw > 0
+            and r < moyenne_raw * seuil
+        )
+
+    # Tri : volume décroissant, PDV sans performance mensuelle à la fin
+    items.sort(key=lambda x: (x["volume"] is None, -(x["volume"] or 0)))
+
+    return {
+        "periode": period_key,
+        "moyenne_rendement": moyenne_rendement,
+        "mediane_volume": mediane_volume,
+        "total_pdv": len(items),
+        "total_volume": total_volume,
+        "total_commission": total_commission,
+        "items": items,
     }
 
 

@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import api from '../services/api';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { useQuery } from 'react-query';
 import PDVCell from '../components/common/PDVCell';
 import { RefreshCw, Download, Upload } from 'lucide-react';
 import commissionService, {
@@ -1166,6 +1167,187 @@ function AccordionSection({ title, defaultOpen = true, children, badge }) {
   );
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Bloc : « Fort volume, faible commission »
+// Commission RÉELLE AGENT = (montant_reseau + part_pdv) × 0.3
+//   part_pdv = 0 si gere_reversement sinon montant_pdv
+// ─────────────────────────────────────────────────────────────────────────────
+const ALERTE_STYLES = {
+  ROUGE:  { emoji: '🔴', label: 'Rouge',  color: '#ef4444', background: 'rgba(239,68,68,0.15)' },
+  ORANGE: { emoji: '🟠', label: 'Orange', color: '#FF6900', background: 'rgba(255,105,0,0.15)' },
+  VERT:   { emoji: '🟢', label: 'Vert',   color: '#00d68f', background: 'rgba(0,214,143,0.15)' },
+};
+
+const ANALYSE_COLONNES = [
+  'PDV', 'Type', 'Zone', 'Superviseur', 'Montant opérations',
+  'Comm. réelle agent', 'Rendement %', 'Écart vs moyenne', 'Alerte',
+];
+
+const fmtPct = (n) => (n === null || n === undefined || Number.isNaN(Number(n))
+  ? '—'
+  : `${Number(n).toFixed(2)} %`);
+
+function FortVolumeFaibleCommission({ analyse, loading, period, onOpenFiche }) {
+  // PDV signalés, triés par volume d'opérations décroissant
+  const signales = useMemo(() => {
+    const items = (analyse && analyse.items) ? analyse.items : [];
+    return items
+      .filter(it => it.fort_volume_faible_commission)
+      .sort((a, b) => (b.volume || 0) - (a.volume || 0));
+  }, [analyse]);
+
+  const moyenne = analyse?.moyenne_rendement;
+  const kpis = [
+    { label: 'Moyenne de rendement réseau', value: fmtPct(moyenne), color: '#FF6900' },
+    { label: 'Volume total des opérations', value: fmt(analyse?.total_volume || 0), color: '#4a9eff' },
+    { label: 'Commission réelle totale', value: fmt(analyse?.total_commission || 0), color: '#00d68f' },
+    { label: 'PDV signalés', value: `${signales.length}`, color: '#ef4444', sub: 'fort volume / faible commission' },
+  ];
+
+  const exporter = () => {
+    const lignes = signales.map(it => [
+      `${it.pdv_numero || ''}${it.pdv_nom ? ` — ${it.pdv_nom}` : ''}`.trim(),
+      it.pdv_type || '',
+      it.zone || '',
+      it.superviseur || '',
+      Math.round(it.volume || 0),
+      Math.round(it.commission_reelle || 0),
+      it.rendement != null ? Math.round(it.rendement * 100) / 100 : '',
+      it.ecart_moyenne != null ? Math.round(it.ecart_moyenne * 100) / 100 : '',
+      it.alerte || '',
+    ]);
+    const ws = XLSX.utils.aoa_to_sheet([ANALYSE_COLONNES, ...lignes]);
+    ws['!cols'] = ANALYSE_COLONNES.map((c, i) => ({ wch: i === 0 ? 34 : Math.max(14, c.length + 2) }));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Fort volume faible commission');
+    XLSX.writeFile(wb, `fort_volume_faible_commission_${period || 'analyse'}.xlsx`);
+  };
+
+  return (
+    <div className="card" style={{
+      marginBottom: 16, background: 'var(--bg-card)',
+      border: '1px solid var(--border)', borderLeft: '4px solid #FF6900',
+      borderRadius: 'var(--radius-sm)', padding: '16px 18px',
+    }}>
+      {/* En-tête */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
+        <div>
+          <div style={{ fontSize: 15, fontWeight: 800, color: 'var(--text-primary)' }}>
+            🔎 Fort volume, faible commission
+          </div>
+          <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 3 }}>
+            Commission réelle agent = (part réseau + part PDV) × 30 % · rendement = commission réelle / volume d'opérations
+          </div>
+        </div>
+        <button
+          className="btn btn-ghost btn-sm"
+          onClick={exporter}
+          disabled={!signales.length}
+          title="Télécharger l'analyse au format Excel"
+          style={{ color: '#FF6900', fontWeight: 700, border: '1px solid rgba(255,105,0,0.4)', opacity: signales.length ? 1 : 0.5 }}
+        >
+          ⬇️ Excel de cette analyse
+        </button>
+      </div>
+
+      {/* KPI */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))', gap: 10, marginBottom: 16 }}>
+        {kpis.map(k => (
+          <div key={k.label} style={{
+            background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border)',
+            borderRadius: 8, padding: '10px 12px',
+          }}>
+            <div style={{ fontSize: 10.5, color: '#8a8a9a', textTransform: 'uppercase', letterSpacing: 0.3 }}>{k.label}</div>
+            <div style={{ fontSize: 18, fontWeight: 800, color: k.color, marginTop: 3 }}>{k.value}</div>
+            {k.sub && <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>{k.sub}</div>}
+          </div>
+        ))}
+      </div>
+
+      {/* Tableau des PDV signalés */}
+      {loading ? (
+        <div className="loading-state" style={{ padding: 12 }}>Chargement de l'analyse…</div>
+      ) : signales.length === 0 ? (
+        <div style={{ padding: '18px 12px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
+          Aucun PDV à fort volume / faible commission sur cette période
+        </div>
+      ) : (
+        <div style={{ overflowX: 'auto' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+            <thead>
+              <tr>
+                <th style={{ padding: '10px 12px', textAlign: 'left', color: '#8a8a9a' }}>PDV</th>
+                <th style={{ padding: '10px 12px', textAlign: 'center', color: '#8a8a9a' }}>Type</th>
+                <th style={{ padding: '10px 12px', textAlign: 'left', color: '#8a8a9a' }}>Zone</th>
+                <th style={{ padding: '10px 12px', textAlign: 'left', color: '#8a8a9a' }}>Superviseur</th>
+                <th style={{ padding: '10px 12px', textAlign: 'right', color: '#4a9eff' }}>Montant opérations</th>
+                <th style={{ padding: '10px 12px', textAlign: 'right', color: '#00d68f' }}>Comm. réelle agent</th>
+                <th style={{ padding: '10px 12px', textAlign: 'right', color: '#FF6900' }}>Rendement %</th>
+                <th style={{ padding: '10px 12px', textAlign: 'right', color: '#8a8a9a' }}>Écart vs moyenne</th>
+                <th style={{ padding: '10px 12px', textAlign: 'center', color: '#8a8a9a' }}>Alerte</th>
+                <th style={{ padding: '10px 12px', textAlign: 'center', color: '#8a8a9a' }}>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {signales.map(it => {
+                const st = ALERTE_STYLES[it.alerte] || ALERTE_STYLES.VERT;
+                return (
+                  <tr key={it.pdv_id || it.pdv_numero} style={{ borderBottom: '1px solid var(--border)' }}>
+                    <td style={{ padding: '10px 12px' }}>
+                      <PDVCell numero={it.pdv_numero} nom={it.pdv_nom} />
+                    </td>
+                    <td style={{ padding: '10px 12px', textAlign: 'center' }}>
+                      <span className="status-badge" style={{ background: TYPE_COLORS[it.pdv_type] || '#6b7280' }}>
+                        {it.pdv_type || '—'}
+                      </span>
+                    </td>
+                    <td style={{ padding: '10px 12px' }}>
+                      <div style={{ fontSize: 12 }}>{it.zone || '—'}</div>
+                      <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{it.quartier || '—'}</div>
+                    </td>
+                    <td style={{ padding: '10px 12px', fontSize: 12 }}>{it.superviseur || '—'}</td>
+                    <td style={{ padding: '10px 12px', textAlign: 'right', color: '#4a9eff', fontWeight: 700 }}>
+                      {it.volume != null ? fmt(it.volume) : '—'}
+                    </td>
+                    <td style={{ padding: '10px 12px', textAlign: 'right', color: '#00d68f', fontWeight: 700 }}>
+                      {fmt(it.commission_reelle || 0)}
+                    </td>
+                    <td style={{ padding: '10px 12px', textAlign: 'right', color: '#FF6900', fontWeight: 800 }}>
+                      {fmtPct(it.rendement)}
+                    </td>
+                    <td style={{
+                      padding: '10px 12px', textAlign: 'right', fontWeight: 700,
+                      color: it.ecart_moyenne == null ? 'var(--text-muted)'
+                        : (it.ecart_moyenne < 0 ? 'var(--danger)' : 'var(--success)'),
+                    }}>
+                      {it.ecart_moyenne == null ? '—'
+                        : `${it.ecart_moyenne > 0 ? '+' : ''}${Number(it.ecart_moyenne).toFixed(2)} pts`}
+                    </td>
+                    <td style={{ padding: '10px 12px', textAlign: 'center' }}>
+                      <span className="status-badge" style={{ background: st.background, color: st.color, border: `1px solid ${st.color}` }}>
+                        {st.emoji} {it.alerte}
+                      </span>
+                    </td>
+                    <td style={{ padding: '10px 12px', textAlign: 'center' }}>
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => onOpenFiche && onOpenFiche({ numero: it.pdv_numero, nom: it.pdv_nom })}
+                        style={{ color: '#FF6900', fontWeight: 700, whiteSpace: 'nowrap' }}
+                      >
+                        Voir la fiche
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function TabDetails({ period, onOpenFiche }) {
   const [allEntries, setAllEntries] = useState([]);
   const [loading, setLoading]       = useState(false);
@@ -1195,6 +1377,24 @@ function TabDetails({ period, onOpenFiche }) {
   const [sortD, setSortD] = useState({ col: 'commPDG', dir: 'desc' });
   const [showAll1, setShowAll1] = useState(false);
   const [showAll2, setShowAll2] = useState(false);
+
+  // Analyse « Fort volume, faible commission » (commission réelle agent)
+  const { data: analyseVolume, isLoading: analyseVolumeLoading } = useQuery(
+    ['commissions-analyse-volume', period],
+    () => commissionService.analyseVolume(period),
+    { enabled: !!period, staleTime: 60000, retry: 1 }
+  );
+
+  // Volume / rendement par numéro de PDV, pour enrichir le tableau « Détail PDV »
+  const analyseParNumero = useMemo(() => {
+    const map = {};
+    ((analyseVolume && analyseVolume.items) || []).forEach(it => {
+      if (it.pdv_numero !== null && it.pdv_numero !== undefined) {
+        map[String(it.pdv_numero)] = it;
+      }
+    });
+    return map;
+  }, [analyseVolume]);
 
   useEffect(() => {
     setLoading(true);
@@ -1256,6 +1456,9 @@ function TabDetails({ period, onOpenFiche }) {
       commPDG:    e.montant_reseau || 0,
       commRev:    e.gere_reversement ? 0 : (e.montant_pdv || 0),
       commReelle: ((e.montant_reseau || 0) + (e.gere_reversement ? 0 : (e.montant_pdv || 0))) * 0.3,
+      // Volume / rendement : issus de l'analyse « fort volume » si disponibles
+      volume:     analyseParNumero[String(e.pdv_numero)]?.volume ?? null,
+      rendement:  analyseParNumero[String(e.pdv_numero)]?.rendement ?? null,
     })).sort((a, b) => sortD.dir === 'desc' ? b[sortD.col] - a[sortD.col] : a[sortD.col] - b[sortD.col]);
 
     const totalPages = Math.max(1, Math.ceil(enriched.length / PAGE_SIZE));
@@ -1265,6 +1468,9 @@ function TabDetails({ period, onOpenFiche }) {
     const totalCommPDG    = enriched.reduce((s, e) => s + e.commPDG, 0);
     const totalCommRev    = enriched.reduce((s, e) => s + e.commRev, 0);
     const totalCommReelle = enriched.reduce((s, e) => s + e.commReelle, 0);
+    const totalVolume     = enriched.reduce((s, e) => s + (e.volume || 0), 0);
+    const commAvecVolume  = enriched.reduce((s, e) => s + (e.volume ? e.commReelle : 0), 0);
+    const totalRendement  = totalVolume > 0 ? (commAvecVolume / totalVolume) * 100 : null;
 
     return (
     <>
@@ -1278,6 +1484,8 @@ function TabDetails({ period, onOpenFiche }) {
               {thD('commPDG',    'Commission PDG',        'var(--success)')}
               {thD('commRev',    'Commission Revendeur',  '#8b5cf6')}
               {thD('commReelle', 'Comm. Réelle PDG',      '#f59e0b')}
+              {thD('volume',     'Montant opérations',    '#4a9eff')}
+              {thD('rendement',  'Rendement %',           '#FF6900')}
               <th style={{ padding: '10px 12px', textAlign: 'center', color: '#8a8a9a' }}>Paiement</th>
             </tr>
           </thead>
@@ -1302,6 +1510,12 @@ function TabDetails({ period, onOpenFiche }) {
                   <td style={{ padding: '10px 12px', textAlign: 'right', color: 'var(--success)', fontWeight: 700 }}>{fmt(e.commPDG)}</td>
                   <td style={{ padding: '10px 12px', textAlign: 'right', color: '#8b5cf6' }}>{fmt(e.commRev)}</td>
                   <td style={{ padding: '10px 12px', textAlign: 'right', color: '#f59e0b', fontWeight: 700 }}>{fmt(e.commReelle)}</td>
+                  <td style={{ padding: '10px 12px', textAlign: 'right', color: '#4a9eff' }}>
+                    {e.volume !== null && e.volume !== undefined ? fmt(e.volume) : '—'}
+                  </td>
+                  <td style={{ padding: '10px 12px', textAlign: 'right', color: '#FF6900', fontWeight: 700 }}>
+                    {e.rendement !== null && e.rendement !== undefined ? `${Number(e.rendement).toFixed(2)} %` : '—'}
+                  </td>
                   <td style={{ padding: '10px 12px', textAlign: 'center' }}>
                     {e.gere_reversement
                       ? <span className="status-badge" style={{ background: '#8b5cf6', fontSize: 10 }}>🏪 PDG → PDV</span>
@@ -1310,7 +1524,7 @@ function TabDetails({ period, onOpenFiche }) {
                 </tr>
             ))}
             {paginated.length === 0 && (
-              <tr><td colSpan={7} style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)' }}>Aucun résultat</td></tr>
+              <tr><td colSpan={9} style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)' }}>Aucun résultat</td></tr>
             )}
             {/* Ligne de totaux (sur toutes les entrées filtrées) */}
             {entries.length > 0 && (
@@ -1324,6 +1538,8 @@ function TabDetails({ period, onOpenFiche }) {
                 <td style={{ padding: '10px 12px', textAlign: 'right', color: 'var(--success)', fontWeight: 800 }}>{fmt(totalCommPDG)}</td>
                 <td style={{ padding: '10px 12px', textAlign: 'right', color: '#8b5cf6', fontWeight: 800 }}>{fmt(totalCommRev)}</td>
                 <td style={{ padding: '10px 12px', textAlign: 'right', color: '#f59e0b', fontWeight: 800 }}>{fmt(totalCommReelle)}</td>
+                <td style={{ padding: '10px 12px', textAlign: 'right', color: '#4a9eff', fontWeight: 800 }}>{totalVolume > 0 ? fmt(totalVolume) : '—'}</td>
+                <td style={{ padding: '10px 12px', textAlign: 'right', color: '#FF6900', fontWeight: 800 }}>{totalRendement !== null ? `${totalRendement.toFixed(2)} %` : '—'}</td>
                 <td></td>
               </tr>
             )}
@@ -1359,6 +1575,14 @@ function TabDetails({ period, onOpenFiche }) {
 
   return (
     <>
+      {/* ── Analyse « Fort volume, faible commission » (au-dessus du détail) ── */}
+      <FortVolumeFaibleCommission
+        analyse={analyseVolume}
+        loading={analyseVolumeLoading}
+        period={period}
+        onOpenFiche={onOpenFiche}
+      />
+
       {/* ── Section 1 : Zones & Localisation ── */}
       <AccordionSection title="🌍 Zones & Localisation" badge={`${entries1.length} PDV`} defaultOpen={true}>
         <div className="pdv-filters card mb-16">

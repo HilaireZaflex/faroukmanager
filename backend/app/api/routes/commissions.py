@@ -53,6 +53,20 @@ def list_entries(
                             gestionnaire=f.get('gestionnaire'))
 
 
+@router.get("/analyse-volume")
+def analyse_volume(
+    period_key: str = Query(..., description="ex: 2026-11"),
+    seuil: float = Query(0.6, description="Seuil de rendement vs moyenne (0.1 → 1.0)"),
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Analyse « Fort volume, faible commission » (commission réelle agent)."""
+    f = get_pdv_filters(current_user)
+    return svc.analyse_volume(db, period_key, seuil,
+                              superviseur=f.get('superviseur'),
+                              gestionnaire=f.get('gestionnaire'),
+                              zone=f.get('zone'))
+
+
 @router.get("/evolution")
 def evolution(
     n_periods: int = 6,
