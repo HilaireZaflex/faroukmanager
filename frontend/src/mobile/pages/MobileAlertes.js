@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import api from '../../services/api';
 import { fmtN, fmtCourt, fmtDate, classePrioriteAlerte } from '../format';
 import { Hero, Kpi } from '../ui';
+import RapportVisite from '../components/RapportVisite';
 
 const FILTRES = [
   { id: 'TOUS', label: 'Tous' },
@@ -18,6 +19,8 @@ const FILTRES = [
  */
 export default function MobileAlertes() {
   const [prio, setPrio] = useState('TOUS');
+  // PDV dont on saisit le rapport de visite (overlay plein écran).
+  const [rapport, setRapport] = useState(null);
 
   const { data, isLoading, isError } = useQuery(
     'm-alertes-inactifs',
@@ -83,12 +86,18 @@ export default function MobileAlertes() {
             <Link to={`/m/pdv/${p.pdv_id}`} className="m-btn secondary" style={{ padding: 10, fontSize: 13, flex: 1, width: 'auto' }}>
               Ouvrir la fiche
             </Link>
+            <button type="button" className="m-btn" style={{ padding: 10, fontSize: 12.5, flex: 1, width: 'auto' }}
+              onClick={() => setRapport(p)}>
+              📝 Rapport de visite
+            </button>
             {p.telephone && (
               <a className="m-btn" style={{ padding: 10, fontSize: 13, width: 52, flexShrink: 0 }} href={`tel:${p.telephone}`}>📞</a>
             )}
           </div>
         </div>
       ))}
+
+      {rapport && <RapportVisite pdv={rapport} type="INACTIF" onClose={() => setRapport(null)} />}
     </div>
   );
 }

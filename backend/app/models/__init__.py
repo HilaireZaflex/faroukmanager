@@ -3,6 +3,7 @@ from app.models.pdv import PDV
 from app.models.localite import Localite
 from app.models.analyse_perf import AnalysePerfConfig
 from app.models.pdv_history import PDVHistory
+from app.models.pdv_visite import PdvVisite
 from app.models.challenge import ChallengeObjectif, ChallengeRecrutement, ChallengePLV, ChallengePointControle
 from app.models.performance import WeeklyPerformance, MonthlyPerformance
 from app.models.action import TerrainAction

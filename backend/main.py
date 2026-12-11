@@ -20,7 +20,7 @@ def set_cache(key, value):
     _APP_CACHE_TIME[key] = time.time()
 from app.core.config import settings
 from app.core.database import engine, Base
-from app.api.routes import auth, pdv, dashboard, alerts, analytics, reports, performance, superviseurs, gestionnaires, potentialites, grades, envois, prospects, prospect_extras, indicators, commissions, evaluations, developpeurs, role_permissions, notifications, localites, analyse_perf, formations, activations, push
+from app.api.routes import auth, pdv, dashboard, alerts, analytics, reports, performance, superviseurs, gestionnaires, potentialites, grades, envois, prospects, prospect_extras, indicators, commissions, evaluations, developpeurs, role_permissions, notifications, localites, analyse_perf, formations, activations, push, pdv_visites
 import app.models  # noqa - ensures all models are registered
 
 Base.metadata.create_all(bind=engine)
@@ -80,6 +80,7 @@ from app.api.routes.appels_migration import router as appels_migration_router
 from app.api.routes.reclamations import router as reclamations_router
 from app.api.routes.eval_superviseurs import router as eval_sup_router
 from app.api.routes.kaabu import router as kaabu_router
+from app.api.routes.pdv_visites import router as pdv_visites_router
 app.include_router(challenge_router, prefix="/api", tags=["Challenge Orange Awards"])
 app.include_router(nafama_router, prefix="/api", tags=["NAFAMA"])
 app.include_router(energia_router, prefix="/api", tags=["Vente Energia"])
@@ -115,6 +116,7 @@ app.include_router(role_permissions.router, prefix="/api", tags=["Permissions"])
 app.include_router(formations.router, prefix="/api", tags=["Suivi Formation"])
 app.include_router(activations.router, prefix="/api", tags=["Suivi des activations"])
 app.include_router(push.router, prefix="/api", tags=["Notifications push"])
+app.include_router(pdv_visites_router, prefix="/api", tags=["Rapports de visite PDV"])
 
 @app.post("/api/rapports/generer-superviseur")
 async def generer_rapport_superviseur(request: Request):
@@ -346,6 +348,10 @@ async def auto_migrate():
         "INSERT INTO localites (type, nom) SELECT DISTINCT 'ZONE', zone FROM pdvs WHERE zone IS NOT NULL AND TRIM(zone) <> '' ON CONFLICT (type, nom) DO NOTHING",
         "INSERT INTO localites (type, nom) SELECT DISTINCT 'SOUS_ZONE', sous_zone FROM pdvs WHERE sous_zone IS NOT NULL AND TRIM(sous_zone) <> '' ON CONFLICT (type, nom) DO NOTHING",
         "INSERT INTO localites (type, nom) SELECT DISTINCT 'QUARTIER', quartier FROM pdvs WHERE quartier IS NOT NULL AND TRIM(quartier) <> '' ON CONFLICT (type, nom) DO NOTHING",
+        # ── Rapports de visite des PDV (écrans mobiles Urgence / Alertes) ──
+        "CREATE TABLE IF NOT EXISTS pdv_visites (id SERIAL PRIMARY KEY, pdv_id INTEGER NOT NULL REFERENCES pdvs(id), user_id INTEGER NOT NULL REFERENCES users(id), type VARCHAR(20), commentaire TEXT, latitude DOUBLE PRECISION, longitude DOUBLE PRECISION, created_at TIMESTAMP DEFAULT NOW())",
+        "CREATE INDEX IF NOT EXISTS ix_pdv_visites_pdv ON pdv_visites (pdv_id)",
+        "CREATE INDEX IF NOT EXISTS ix_pdv_visites_user ON pdv_visites (user_id)",
     ]
     try:
         with engine.connect() as conn:
@@ -451,6 +457,10 @@ async def auto_migrate():
                     "INSERT OR IGNORE INTO localites (type, nom) SELECT DISTINCT 'ZONE', zone FROM pdvs WHERE zone IS NOT NULL AND TRIM(zone) <> ''",
                     "INSERT OR IGNORE INTO localites (type, nom) SELECT DISTINCT 'SOUS_ZONE', sous_zone FROM pdvs WHERE sous_zone IS NOT NULL AND TRIM(sous_zone) <> ''",
                     "INSERT OR IGNORE INTO localites (type, nom) SELECT DISTINCT 'QUARTIER', quartier FROM pdvs WHERE quartier IS NOT NULL AND TRIM(quartier) <> ''",
+                    # Rapports de visite des PDV (parité SQLite)
+                    "CREATE TABLE IF NOT EXISTS pdv_visites (id INTEGER PRIMARY KEY AUTOINCREMENT, pdv_id INTEGER NOT NULL REFERENCES pdvs(id), user_id INTEGER NOT NULL REFERENCES users(id), type VARCHAR(20), commentaire TEXT, latitude FLOAT, longitude FLOAT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
+                    "CREATE INDEX IF NOT EXISTS ix_pdv_visites_pdv ON pdv_visites (pdv_id)",
+                    "CREATE INDEX IF NOT EXISTS ix_pdv_visites_user ON pdv_visites (user_id)",
                 ]:
                     try:
                         conn.execute(text(sql))

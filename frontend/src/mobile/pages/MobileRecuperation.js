@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import api from '../../services/api';
 import { fmtN, fmtCourt, fmtPct, couleurVariation, libellePriorite, classePriorite } from '../format';
 import { Hero, Kpi, Bloc } from '../ui';
+import RapportVisite from '../components/RapportVisite';
 import useAuthStore from '../../store/authStore';
 
 const PRIO_FILTRES = [
@@ -32,6 +33,8 @@ export default function MobileRecuperation() {
   const [metrique, setMetrique] = useState('volume');
   const [prio, setPrio] = useState('TOUS');
   const [ouvert, setOuvert] = useState(null);
+  // PDV dont on saisit le rapport de visite (overlay plein écran).
+  const [rapport, setRapport] = useState(null);
 
   const { data, isLoading, isError } = useQuery(
     ['m-recup', mode, metrique],
@@ -154,6 +157,10 @@ export default function MobileRecuperation() {
                           <Link to={`/m/pdv/${p.pdv_id}`} className="m-btn secondary" style={{ flex: 1, padding: 9, fontSize: 12.5 }}>
                             🏪 Voir la fiche du PDV
                           </Link>
+                          <button type="button" className="m-btn" style={{ flex: 1, padding: 9, fontSize: 12.5, width: 'auto' }}
+                            onClick={() => setRapport(p)}>
+                            📝 Rapport de visite
+                          </button>
                           {p.telephone && <a className="m-btn" href={`tel:${p.telephone}`} style={{ padding: 9, width: 50 }}>📞</a>}
                         </div>
                       </div>
@@ -176,28 +183,41 @@ export default function MobileRecuperation() {
       )}
 
       {!estGestionnaire && liste.slice(0, 200).map(p => (
-        <Link key={p.pdv_id} to={`/m/pdv/${p.pdv_id}`} className="m-item">
-          <div className="m-item-top">
-            <div className="m-item-title">{p.nom || `PDV ${p.numero_pdv}`}</div>
-            <span className={'m-badge ' + classePriorite(p.priorite)}>{libellePriorite(p.priorite)}</span>
+        <div key={p.pdv_id} className="m-item">
+          <Link to={`/m/pdv/${p.pdv_id}`} style={{ display: 'block', color: 'inherit', textDecoration: 'none' }}>
+            <div className="m-item-top">
+              <div className="m-item-title">{p.nom || `PDV ${p.numero_pdv}`}</div>
+              <span className={'m-badge ' + classePriorite(p.priorite)}>{libellePriorite(p.priorite)}</span>
+            </div>
+            <div className="m-item-sub">
+              N° {p.numero_pdv}
+              {p.quartier ? ` · ${p.quartier}` : ''}
+              {p.zone ? ` · ${p.zone}` : ''}
+              {p.superviseur ? ` · Sup. ${p.superviseur}` : ''}
+            </div>
+            <div className="m-item-metrics">
+              <div>Score risque<b>{fmtN(p.score)} / 100</b></div>
+              <div>Perte<b>{fmtCourt(p.perte_valeur)}</b></div>
+              <div>Baisse récente<b style={{ color: couleurVariation(p.var_recente) }}>{fmtPct(p.var_recente)}</b></div>
+              <div>Périodes en baisse<b>{fmtN(p.nb_baisses)}</b></div>
+            </div>
+            <div className="m-progress">
+              <i style={{ width: `${Math.max(0, Math.min(100, Number(p.score) || 0))}%` }} />
+            </div>
+          </Link>
+          <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+            <Link to={`/m/pdv/${p.pdv_id}`} className="m-btn secondary" style={{ flex: 1, padding: 9, fontSize: 12.5 }}>
+              🏪 Voir la fiche
+            </Link>
+            <button type="button" className="m-btn" style={{ flex: 1, padding: 9, fontSize: 12.5, width: 'auto' }}
+              onClick={() => setRapport(p)}>
+              📝 Rapport de visite
+            </button>
           </div>
-          <div className="m-item-sub">
-            N° {p.numero_pdv}
-            {p.quartier ? ` · ${p.quartier}` : ''}
-            {p.zone ? ` · ${p.zone}` : ''}
-            {p.superviseur ? ` · Sup. ${p.superviseur}` : ''}
-          </div>
-          <div className="m-item-metrics">
-            <div>Score risque<b>{fmtN(p.score)} / 100</b></div>
-            <div>Perte<b>{fmtCourt(p.perte_valeur)}</b></div>
-            <div>Baisse récente<b style={{ color: couleurVariation(p.var_recente) }}>{fmtPct(p.var_recente)}</b></div>
-            <div>Périodes en baisse<b>{fmtN(p.nb_baisses)}</b></div>
-          </div>
-          <div className="m-progress">
-            <i style={{ width: `${Math.max(0, Math.min(100, Number(p.score) || 0))}%` }} />
-          </div>
-        </Link>
+        </div>
       ))}
+
+      {rapport && <RapportVisite pdv={rapport} type="URGENCE" onClose={() => setRapport(null)} />}
 
       {!estGestionnaire && liste.length > 200 && (
         <div className="m-empty">200 PDV affichés sur {fmtN(liste.length)}. Affinez avec les filtres.</div>
