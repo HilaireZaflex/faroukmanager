@@ -898,6 +898,16 @@ def analyse_volume(
             "volume": round(volume, 2) if volume is not None else None,
             "commission_reelle": commission_reelle,
             "rendement": rendement,
+            # Commission réelle agent = uniquement sur les RETRAITS (cash-out).
+            # On expose donc séparément les dépôts (cash-in) et les retraits.
+            "depots": round(float(getattr(perf, "montant_depots", 0) or 0), 2) if perf else None,
+            "retraits": round(float(getattr(perf, "montant_retraits", 0) or 0), 2) if perf else None,
+            "nb_depots": int(getattr(perf, "nb_depots", 0) or 0) if perf else None,
+            "nb_retraits": int(getattr(perf, "nb_retraits", 0) or 0) if perf else None,
+            "part_cashout": (round(float(getattr(perf, "montant_retraits", 0) or 0) / volume * 100, 1)
+                             if perf and volume else None),
+            "rendement_cashout": (round(commission_reelle / float(getattr(perf, "montant_retraits", 0)) * 100, 4)
+                                  if perf and float(getattr(perf, "montant_retraits", 0) or 0) else None),
         })
 
     # ── Agrégats réseau ───────────────────────────────────────────────────────
