@@ -1196,6 +1196,21 @@ function FortVolumeFaibleCommission({ analyse, loading, period, onOpenFiche }) {
       .sort((a, b) => (b.volume || 0) - (a.volume || 0));
   }, [analyse]);
 
+  // Affichage : tous les PDV (triés par volume) + pagination + « tout afficher »
+  const [page, setPage] = useState(1);
+  const [toutAfficher, setToutAfficher] = useState(false);
+  const [seulementSignales, setSeulementSignales] = useState(false);
+  const PAGE_SIZE = 25;
+
+  const tous = useMemo(() => {
+    const items = (analyse && analyse.items) ? analyse.items : [];
+    return [...items].sort((a, b) => (b.volume || 0) - (a.volume || 0));
+  }, [analyse]);
+
+  const base = seulementSignales ? signales : tous;
+  const visibles = toutAfficher ? base : base.slice(0, page * PAGE_SIZE);
+  const reste = Math.max(0, base.length - visibles.length);
+
   const moyenne = analyse?.moyenne_rendement;
   const kpis = [
     { label: 'Moyenne de rendement réseau', value: fmtPct(moyenne), color: '#FF6900' },
@@ -1205,7 +1220,7 @@ function FortVolumeFaibleCommission({ analyse, loading, period, onOpenFiche }) {
   ];
 
   const exporter = () => {
-    const lignes = signales.map(it => [
+    const lignes = base.map(it => [
       `${it.pdv_numero || ''}${it.pdv_nom ? ` — ${it.pdv_nom}` : ''}`.trim(),
       it.pdv_type || '',
       it.zone || '',
@@ -1264,12 +1279,43 @@ function FortVolumeFaibleCommission({ analyse, loading, period, onOpenFiche }) {
         ))}
       </div>
 
+      {/* Contrôles d'affichage */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 10 }}>
+        <button className="btn btn-ghost btn-sm" onClick={() => { setSeulementSignales(v => !v); setPage(1); }}
+          style={{ border: '1px solid ' + (seulementSignales ? '#FF6900' : 'var(--border)'), color: seulementSignales ? '#FF6900' : 'var(--text-secondary)', fontWeight: 700 }}>
+          {seulementSignales ? '✓ Signalés uniquement' : 'Signalés uniquement'}
+        </button>
+        <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+          {visibles.length} / {base.length} PDV affichés
+        </span>
+        <div style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
+          {!toutAfficher && reste > 0 && (
+            <button className="btn btn-ghost btn-sm" onClick={() => setPage(p => p + 1)}
+              style={{ border: '1px solid var(--border)' }}>
+              Afficher {Math.min(reste, PAGE_SIZE)} de plus
+            </button>
+          )}
+          {!toutAfficher && base.length > PAGE_SIZE && (
+            <button className="btn btn-ghost btn-sm" onClick={() => setToutAfficher(true)}
+              style={{ border: '1px solid rgba(255,105,0,0.4)', color: '#FF6900', fontWeight: 700 }}>
+              Tout afficher ({base.length})
+            </button>
+          )}
+          {toutAfficher && (
+            <button className="btn btn-ghost btn-sm" onClick={() => { setToutAfficher(false); setPage(1); }}
+              style={{ border: '1px solid var(--border)' }}>
+              Réduire
+            </button>
+          )}
+        </div>
+      </div>
+
       {/* Tableau des PDV signalés */}
       {loading ? (
         <div className="loading-state" style={{ padding: 12 }}>Chargement de l'analyse…</div>
-      ) : signales.length === 0 ? (
+      ) : visibles.length === 0 ? (
         <div style={{ padding: '18px 12px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
-          Aucun PDV à fort volume / faible commission sur cette période
+          Aucun PDV pour cette période
         </div>
       ) : (
         <div style={{ overflowX: 'auto' }}>
