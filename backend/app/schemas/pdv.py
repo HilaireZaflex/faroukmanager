@@ -92,3 +92,9 @@ class PDVOut(PDVBase):
     updated_at: Optional[datetime] = None
     class Config:
         from_attributes = True
+
+class PDVListOut(PDVOut):
+    # Date d'activation au format AAAA-MM-JJ, issue du prospect lié (Prospect.activated_at).
+    date_activation: Optional[str] = None
+    # Date d'activation historique portée directement par le PDV (conservée pour compatibilité).
+    date_activation_pdv: Optional[datetime] = None

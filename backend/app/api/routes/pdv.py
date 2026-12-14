@@ -7,7 +7,7 @@ from app.core.database import get_db
 from app.models.pdv import PDV, PDVStatut, PDVType
 from app.models.performance import MonthlyPerformance
 from app.models.user import User, UserRole
-from app.schemas.pdv import PDVCreate, PDVUpdate, PDVOut, PDVStatsResponse
+from app.schemas.pdv import PDVCreate, PDVUpdate, PDVOut, PDVListOut, PDVStatsResponse
 from app.api.routes.auth import get_current_user, require_admin
 from app.services.variation_service import (
     index_hebdomadaire,
@@ -18,6 +18,37 @@ from app.services.variation_service import (
 import io
 
 router = APIRouter()
+
+
+def _prospect_activation_dates(db: Session, pdv_ids: List[int]) -> dict:
+    """Dates d'activation issues de la prospection, par PDV (une requête groupée)."""
+    from app.models.prospect import Prospect as ProspectModel
+
+    ids = [pdv_id for pdv_id in pdv_ids if pdv_id is not None]
+    if not ids:
+        return {}
+    rows = (
+        db.query(ProspectModel.activated_pdv_id, func.max(ProspectModel.activated_at))
+        .filter(
+            ProspectModel.activated_pdv_id.in_(ids),
+            ProspectModel.activated_at.isnot(None),
+        )
+        .group_by(ProspectModel.activated_pdv_id)
+        .all()
+    )
+    from datetime import datetime as _datetime
+
+    result = {}
+    for pdv_id, activated_at in rows:
+        if pdv_id is None or activated_at is None:
+            continue
+        if isinstance(activated_at, str):
+            try:
+                activated_at = _datetime.fromisoformat(activated_at)
+            except ValueError:
+                pass
+        result[pdv_id] = activated_at.date() if hasattr(activated_at, "date") else activated_at
+    return result
 
 
 # ─── STATS (doit être avant /{pdv_id}) ───────────────────────────────────────
@@ -187,12 +218,14 @@ def export_pdvs(
         query = query.filter(PDV.type_pdv == type_pdv)
 
     pdvs = query.all()
+    activation_dates = _prospect_activation_dates(db, [p.id for p in pdvs])
 
     data = [{
         "Numéro PDV": p.numero_pdv,
         "Nom": p.nom,
         "Type": p.type_pdv.value,
         "Statut": p.statut.value,
+        "Date d'activation": activation_dates[p.id].strftime('%Y-%m-%d') if activation_dates.get(p.id) else "",
         "Zone": p.zone or "",
         "Sous-zone": p.sous_zone or "",
         "Quartier": p.quartier or "",
@@ -220,6 +253,9 @@ def export_pdvs(
         df.to_excel(writer, index=False, sheet_name='PDVs')
         # Mise en forme basique
         ws = writer.sheets['PDVs']
+        from openpyxl.styles import Font
+        for cell in ws[1]:
+            cell.font = Font(bold=True)
         for col in ws.columns:
             max_len = max(len(str(cell.value or "")) for cell in col)
             ws.column_dimensions[col[0].column_letter].width = min(max_len + 2, 40)
@@ -523,7 +559,7 @@ def get_sous_zones(zone: Optional[str] = Query(None), db: Session = Depends(get_
     sous_zones = sorted(set(r[0] for r in q.distinct().all()))
     return sous_zones
 
-@router.get("/pdvs", response_model=List[PDVOut])
+@router.get("/pdvs", response_model=List[PDVListOut])
 def list_pdvs(
     db: Session = Depends(get_db),
     zone: Optional[str] = Query(None),
@@ -635,7 +671,16 @@ def list_pdvs(
         PDV.zone,
         PDV.nom
     ).offset(skip).limit(limit).all()
-    return [PDVOut.from_orm(pdv) for pdv in pdvs]
+    activation_dates = _prospect_activation_dates(db, [p.id for p in pdvs])
+    result = []
+    for pdv in pdvs:
+        item = PDVOut.from_orm(pdv).dict()
+        # La date d'activation exposée par la liste vient de la prospection.
+        item["date_activation_pdv"] = item.get("date_activation")
+        activation_date = activation_dates.get(pdv.id)
+        item["date_activation"] = activation_date.isoformat() if activation_date else None
+        result.append(PDVListOut(**item))
+    return result
 
 
 # ─── CRUD PDV ────────────────────────────────────────────────────────────────
