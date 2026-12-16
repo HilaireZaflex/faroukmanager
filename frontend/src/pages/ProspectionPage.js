@@ -1375,8 +1375,16 @@ function TabWorkflow({ onOpen, currentUser, onRefresh, initialStep }) {
   const reload = useCallback(async () => {
     setLoading(true);
     try {
-      const list = await prospectService.list({ limit: 200 });
-      setProspects(list);
+      // Charger TOUS les prospects par lots de 200 (l'API plafonne à 200) :
+      // sinon l'étape 4 (validation RC) n'affiche qu'une partie des dossiers.
+      let tous = [];
+      for (let skip = 0; skip < 10000; skip += 200) {
+        const lot = await prospectService.list({ limit: 200, skip });
+        const items = Array.isArray(lot) ? lot : (lot?.items || []);
+        tous = tous.concat(items);
+        if (items.length < 200) break;
+      }
+      setProspects(tous);
       // /auth/developers est réservé au RC/admin — silencieux si 403
       try {
         const r = await api.get('/auth/developers');
