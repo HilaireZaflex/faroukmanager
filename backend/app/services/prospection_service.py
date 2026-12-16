@@ -536,7 +536,9 @@ def dev_decision(db: Session, prospect_id: int, payload: DevDecisionRequest, cur
     if payload.longitude is not None:
         p.longitude = payload.longitude
 
-    target_status = ProspectStatus.VALIDEE_DEV if payload.approved else ProspectStatus.REFUSEE_DEV
+    # Un prospect validé par le développeur passe DIRECTEMENT dans la file du RC
+    # (étape 4) : c'est le statut EN_ATTENTE_RC qu'attend l'écran de validation RC.
+    target_status = ProspectStatus.EN_ATTENTE_RC if payload.approved else ProspectStatus.REFUSEE_DEV
     _ensure_transition(p.status, target_status)
 
     if payload.approved:

@@ -235,6 +235,7 @@ async def auto_migrate():
         "ALTER TABLE pdvs ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT NOW()",
         "ALTER TABLE pdvs ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT NOW()",
         "ALTER TABLE pdvs ADD COLUMN IF NOT EXISTS adresse VARCHAR(300)",
+        "UPDATE prospects SET status = 'EN_ATTENTE_RC' WHERE status = 'VALIDEE_DEV'",
         # ── Prospection ENERGIA : installation et suivi par le prospecteur ──
         "ALTER TABLE prospects_energia ADD COLUMN IF NOT EXISTS statut VARCHAR(30) DEFAULT 'PROSPECT'",
         "ALTER TABLE prospects_energia ADD COLUMN IF NOT EXISTS date_installation DATE",
