@@ -60,6 +60,7 @@ ALLOWED_TRANSITIONS: Dict[ProspectStatus, List[ProspectStatus]] = {
     ProspectStatus.EN_VISITE: [
         ProspectStatus.NOUVELLE,          # annulation visite par RC/Admin → retour à NOUVELLE
         ProspectStatus.VALIDEE_DEV,
+        ProspectStatus.EN_ATTENTE_RC,     # validation dev → file du RC (étape 4)
         ProspectStatus.REFUSEE_DEV,
         ProspectStatus.ANNULEE,
     ],
