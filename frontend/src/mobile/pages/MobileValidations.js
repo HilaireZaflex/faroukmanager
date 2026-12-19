@@ -72,7 +72,7 @@ export default function MobileValidations() {
   const charger = (statut) => api.get('/prospects', { params: { status: statut, limit: 200 } }).then(r => r.data);
 
   const { data: valideesDev, isLoading: l1 } = useQuery(['m-val-vdev'], () => charger('VALIDEE_DEV'), { enabled: estRC, staleTime: 60000 });
-  const { data: attenteRC, isLoading: l2 } = useQuery(['m-val-arc'], () => charger('EN_ATTENTE_RC'), { enabled: estRC, staleTime: 60000 });
+  const { data: attenteRC, isLoading: l2 } = useQuery(['m-val-arc'], () => Promise.all([charger('EN_ATTENTE_RC'), charger('VALIDEE_DEV')]).then(([a, b]) => [...(a || []), ...(b || [])]), { enabled: estRC, staleTime: 60000 });
   const { data: aPucer, isLoading: l3 } = useQuery(['m-val-puce'], () => charger('APPROUVEE_RC'), { enabled: estRC, staleTime: 60000 });
   const { data: conformite, isLoading: l4 } = useQuery(['m-val-conf'], () => charger('EN_ATTENTE_CONFORMITE'), { staleTime: 60000 });
 

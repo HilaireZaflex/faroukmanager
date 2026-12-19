@@ -402,7 +402,7 @@ const KPI_STATUS_MAP = {
   total:           '__ALL__',     // spécial: efface le filtre
   nouvelles:       'NOUVELLE',
   en_visite:       'EN_VISITE',
-  en_attente_rc:   'VALIDEE_DEV',
+  en_attente_rc:   'EN_ATTENTE_RC',
   puce_attribuees: 'PUCE_ATTRIBUEE',
   activees:        'PUCE_ACTIVEE',
   conformite:      '__CONFORMITE__',
@@ -843,7 +843,7 @@ function TabDemandes({ onOpen, currentUser, onRefresh }) {
     total: kpiBase.length,
     nouvelles: kpiBase.filter(p => p.status === 'NOUVELLE').length,
     en_visite: kpiBase.filter(p => p.status === 'EN_VISITE').length,
-    en_attente_rc: kpiBase.filter(p => p.status === 'VALIDEE_DEV').length,
+    en_attente_rc: kpiBase.filter(p => ['VALIDEE_DEV', 'EN_ATTENTE_RC'].includes(p.status)).length,
     puce_attribuees: kpiBase.filter(p => p.status === 'PUCE_ATTRIBUEE').length,
     activees: kpiBase.filter(p => p.status === 'PUCE_ACTIVEE').length,
     refusees: kpiBase.filter(p => p.status === 'REFUSEE_RC').length,

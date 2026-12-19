@@ -401,7 +401,7 @@ def get_repartition_agents(
             visites_par_agent[nom_visit]["total"] += 1
             # Normaliser le statut en string pour la comparaison
             status_str = p.status.value if hasattr(p.status, 'value') else str(p.status)
-            STATUTS_VISITE_EFFECTUEE = {"VALIDEE_DEV", "APPROUVEE_RC", "PUCE_ATTRIBUEE", "PUCE_ACTIVEE", "REFUSEE_DEV", "REFUSEE_RC"}
+            STATUTS_VISITE_EFFECTUEE = {"VALIDEE_DEV", "EN_ATTENTE_RC", "APPROUVEE_RC", "PUCE_ATTRIBUEE", "PUCE_ACTIVEE", "REFUSEE_DEV", "REFUSEE_RC"}
             STATUTS_VISITE_RESTANTE = {"EN_VISITE"}
             if status_str in STATUTS_VISITE_EFFECTUEE:
                 visites_par_agent[nom_visit]["effectuees"] += 1
@@ -442,7 +442,7 @@ def get_repartition_agents(
         statuts[s] = statuts.get(s, 0) + 1
 
     # Total visitées global = tous prospects dont la visite est terminée (avec ou sans agent assigné)
-    STATUTS_POST_VISITE = {"VALIDEE_DEV", "APPROUVEE_RC", "PUCE_ATTRIBUEE", "PUCE_ACTIVEE", "REFUSEE_DEV", "REFUSEE_RC"}
+    STATUTS_POST_VISITE = {"VALIDEE_DEV", "EN_ATTENTE_RC", "APPROUVEE_RC", "PUCE_ATTRIBUEE", "PUCE_ACTIVEE", "REFUSEE_DEV", "REFUSEE_RC"}
     total_visitees_global = sum(1 for p in prospects if (p.status.value if hasattr(p.status, 'value') else str(p.status)) in STATUTS_POST_VISITE)
 
     return {
