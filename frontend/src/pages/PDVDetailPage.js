@@ -362,7 +362,7 @@ function TabInformations({ pdv }) {
             <InfoRow label="Gestionnaire" value={pdv?.gestionnaire} />
             <InfoRow label="Téléconseillère" value={pdv?.teleconseillere} />
             <InfoRow label="Développeur" value={pdv?.developpeur} />
-            <InfoRow label="N° téléphone gérant" value={pdv?.numero_personnel} />
+            <InfoRow label="N° téléphone gérant" value={pdv?.telephone} />
           </div>
         </div>
 
