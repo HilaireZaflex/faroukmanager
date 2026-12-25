@@ -3485,7 +3485,7 @@ def dashboard(
     # ── Regroupements espèces par superviseur / gestionnaire ────────────────
     par_sup_map = {}
     par_gest_map = {}
-    for pdv_id, sup_raw, gest_raw in pdv_rows:
+    for pdv_id, _num_pdv, _nom_pdv, sup_raw, gest_raw in pdv_rows:
         sup_key, sup_display = _groupe_nom(sup_raw)
         gest_key, gest_display = _groupe_nom(gest_raw)
         if sup_key not in par_sup_map:
