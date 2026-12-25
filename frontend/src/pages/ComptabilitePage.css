@@ -387,3 +387,147 @@
   .compta-modal { padding: 16px; }
   .compta-search-input { max-width: none; }
 }
+
+/* ── Lot 2 : opérations espèces (rentrées / sorties) ───────────────────────── */
+
+.compta-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  align-items: start;
+  margin: 14px 0;
+}
+
+.compta-form-grid .field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.compta-form-grid .field label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-muted);
+}
+
+.compta-form-grid .field input,
+.compta-form-grid .field select {
+  width: 100%;
+}
+
+.compta-pdv-selected {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 105, 0, 0.08);
+  border: 1px solid rgba(255, 105, 0, 0.35);
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.compta-recap {
+  border: 1px solid rgba(255, 105, 0, 0.35);
+  border-radius: var(--radius-sm);
+  background: rgba(255, 105, 0, 0.06);
+  padding: 14px;
+  margin-top: 12px;
+}
+
+.compta-recap h3 {
+  margin: 0 0 12px;
+}
+
+.compta-recap-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+  margin-bottom: 4px;
+}
+
+.compta-recap-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.compta-recap-grid .label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-muted);
+}
+
+.compta-recap-grid .value {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.compta-table-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.compta-badge-bleu {
+  background: rgba(64, 158, 255, 0.14);
+  color: #7cc0ff;
+  border: 1px solid rgba(64, 158, 255, 0.3);
+}
+
+.compta-audit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.compta-audit-item {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.03);
+  padding: 10px 12px;
+}
+
+.compta-audit-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.compta-audit-values {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.compta-audit-values .label {
+  display: block;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+
+.compta-audit-values pre {
+  margin: 0;
+  padding: 8px;
+  max-height: 180px;
+  overflow: auto;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.28);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  line-height: 1.4;
+}

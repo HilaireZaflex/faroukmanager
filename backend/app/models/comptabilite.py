@@ -1,13 +1,25 @@
 """Modèles du module Comptabilité (relevés UV des PDV).
 
-Trois tables :
+Tables :
 - ``comptabilite_imports``      : un import de relevé Excel (un fichier).
 - ``comptabilite_lignes_uv``    : les lignes UV rattachées à un PDV connu.
 - ``compta_numeros_inconnus``   : quarantaine des numéros de PDV inconnus.
+- ``compta_especes``            : opérations en espèces (rentrées / sorties).
+- ``compta_audit``              : journal des créations / modifications / etc.
 """
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Column, DateTime, ForeignKey, Integer, String
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Column,
+    Date,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+)
 from sqlalchemy.orm import relationship
 
 from app.core.database import Base
@@ -83,3 +95,45 @@ class ComptaNumeroInconnu(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     import_record = relationship("ComptaImport", back_populates="inconnus")
+
+
+class ComptaEspece(Base):
+    """Opération en espèces : rentrée (RENTREE) ou sortie (SORTIE) de caisse."""
+
+    __tablename__ = "compta_especes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    pdv_id = Column(Integer, ForeignKey("pdvs.id"), nullable=False, index=True)
+    date = Column(Date, nullable=False, index=True)
+    # 'RENTREE' | 'SORTIE'
+    type = Column(String(10), nullable=False)
+    # Montant FCFA entier (pas de décimales).
+    montant = Column(BigInteger, nullable=False)
+    # 'ESPECES' | 'BANQUE' | 'CHEQUE'
+    mode = Column(String(10), nullable=False)
+    nom_banque = Column(String(120), nullable=True)
+    num_cheque = Column(String(60), nullable=True)
+    num_recu = Column(String(60), nullable=True)
+    auteur_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    # 'BROUILLON' | 'VALIDE' | 'ANNULEE' ('APPROUVEE' réservé au Lot 3)
+    statut = Column(String(20), default="BROUILLON", nullable=False)
+    motif = Column(Text, nullable=True)
+    modifiable_jusqu_a = Column(DateTime, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+class ComptaAudit(Base):
+    """Journal d'audit des opérations comptables (Lot 2+)."""
+
+    __tablename__ = "compta_audit"
+
+    id = Column(Integer, primary_key=True, index=True)
+    table_nom = Column(String(40), nullable=False, index=True)
+    enregistrement_id = Column(Integer, nullable=False, index=True)
+    # 'CREATE' | 'UPDATE' | 'VALIDATE' | 'CANCEL'
+    action = Column(String(20), nullable=False)
+    ancienne_valeur = Column(JSON, nullable=True)
+    nouvelle_valeur = Column(JSON, nullable=True)
+    auteur_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)

@@ -69,4 +69,5 @@ from app.models.push import PushSubscription, PushVapid
 
 from app.models.comptabilite import (
     ComptaImport, ComptaLigneUV, ComptaNumeroInconnu,
+    ComptaEspece, ComptaAudit,
 )

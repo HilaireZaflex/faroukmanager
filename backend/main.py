@@ -403,6 +403,43 @@ async def auto_migrate():
         "CREATE INDEX IF NOT EXISTS ix_compta_numeros_inconnus_numero ON compta_numeros_inconnus (numero)",
         "CREATE INDEX IF NOT EXISTS ix_compta_numeros_inconnus_statut ON compta_numeros_inconnus (statut)",
         "CREATE INDEX IF NOT EXISTS ix_compta_numeros_inconnus_pdv ON compta_numeros_inconnus (pdv_rattache_id)",
+        # ── Comptabilité Lot 2 : opérations en espèces + audit ──
+        """CREATE TABLE IF NOT EXISTS compta_especes (
+            id SERIAL PRIMARY KEY,
+            pdv_id INTEGER NOT NULL REFERENCES pdvs(id),
+            date DATE NOT NULL,
+            type VARCHAR(10) NOT NULL,
+            montant BIGINT NOT NULL,
+            mode VARCHAR(10) NOT NULL,
+            nom_banque VARCHAR(120),
+            num_cheque VARCHAR(60),
+            num_recu VARCHAR(60),
+            auteur_id INTEGER NOT NULL REFERENCES users(id),
+            statut VARCHAR(20) DEFAULT 'BROUILLON' NOT NULL,
+            motif TEXT,
+            modifiable_jusqu_a TIMESTAMP NOT NULL,
+            created_at TIMESTAMP DEFAULT NOW() NOT NULL,
+            updated_at TIMESTAMP DEFAULT NOW() NOT NULL
+        )""",
+        "CREATE INDEX IF NOT EXISTS ix_compta_especes_pdv ON compta_especes (pdv_id)",
+        "CREATE INDEX IF NOT EXISTS ix_compta_especes_date ON compta_especes (date)",
+        "CREATE INDEX IF NOT EXISTS ix_compta_especes_pdv_date ON compta_especes (pdv_id, date)",
+        "CREATE INDEX IF NOT EXISTS ix_compta_especes_auteur ON compta_especes (auteur_id)",
+        """CREATE TABLE IF NOT EXISTS compta_audit (
+            id SERIAL PRIMARY KEY,
+            table_nom VARCHAR(40) NOT NULL,
+            enregistrement_id INTEGER NOT NULL,
+            action VARCHAR(20) NOT NULL,
+            ancienne_valeur JSON,
+            nouvelle_valeur JSON,
+            auteur_id INTEGER REFERENCES users(id),
+            created_at TIMESTAMP DEFAULT NOW() NOT NULL
+        )""",
+        "CREATE INDEX IF NOT EXISTS ix_compta_audit_table ON compta_audit (table_nom)",
+        "CREATE INDEX IF NOT EXISTS ix_compta_audit_enregistrement ON compta_audit (enregistrement_id)",
+        "CREATE INDEX IF NOT EXISTS ix_compta_audit_table_enregistrement ON compta_audit (table_nom, enregistrement_id)",
+        "CREATE INDEX IF NOT EXISTS ix_compta_audit_auteur ON compta_audit (auteur_id)",
+        "CREATE INDEX IF NOT EXISTS ix_compta_audit_created ON compta_audit (created_at)",
     ]
     try:
         with engine.connect() as conn:
@@ -560,6 +597,43 @@ async def auto_migrate():
                     "CREATE INDEX IF NOT EXISTS ix_compta_numeros_inconnus_numero ON compta_numeros_inconnus (numero)",
                     "CREATE INDEX IF NOT EXISTS ix_compta_numeros_inconnus_statut ON compta_numeros_inconnus (statut)",
                     "CREATE INDEX IF NOT EXISTS ix_compta_numeros_inconnus_pdv ON compta_numeros_inconnus (pdv_rattache_id)",
+                    # ── Comptabilité Lot 2 : opérations en espèces + audit (parité SQLite) ──
+                    """CREATE TABLE IF NOT EXISTS compta_especes (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        pdv_id INTEGER NOT NULL REFERENCES pdvs(id),
+                        date DATE NOT NULL,
+                        type VARCHAR(10) NOT NULL,
+                        montant BIGINT NOT NULL,
+                        mode VARCHAR(10) NOT NULL,
+                        nom_banque VARCHAR(120),
+                        num_cheque VARCHAR(60),
+                        num_recu VARCHAR(60),
+                        auteur_id INTEGER NOT NULL REFERENCES users(id),
+                        statut VARCHAR(20) DEFAULT 'BROUILLON' NOT NULL,
+                        motif TEXT,
+                        modifiable_jusqu_a TIMESTAMP NOT NULL,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
+                    )""",
+                    "CREATE INDEX IF NOT EXISTS ix_compta_especes_pdv ON compta_especes (pdv_id)",
+                    "CREATE INDEX IF NOT EXISTS ix_compta_especes_date ON compta_especes (date)",
+                    "CREATE INDEX IF NOT EXISTS ix_compta_especes_pdv_date ON compta_especes (pdv_id, date)",
+                    "CREATE INDEX IF NOT EXISTS ix_compta_especes_auteur ON compta_especes (auteur_id)",
+                    """CREATE TABLE IF NOT EXISTS compta_audit (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        table_nom VARCHAR(40) NOT NULL,
+                        enregistrement_id INTEGER NOT NULL,
+                        action VARCHAR(20) NOT NULL,
+                        ancienne_valeur JSON,
+                        nouvelle_valeur JSON,
+                        auteur_id INTEGER REFERENCES users(id),
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
+                    )""",
+                    "CREATE INDEX IF NOT EXISTS ix_compta_audit_table ON compta_audit (table_nom)",
+                    "CREATE INDEX IF NOT EXISTS ix_compta_audit_enregistrement ON compta_audit (enregistrement_id)",
+                    "CREATE INDEX IF NOT EXISTS ix_compta_audit_table_enregistrement ON compta_audit (table_nom, enregistrement_id)",
+                    "CREATE INDEX IF NOT EXISTS ix_compta_audit_auteur ON compta_audit (auteur_id)",
+                    "CREATE INDEX IF NOT EXISTS ix_compta_audit_created ON compta_audit (created_at)",
                 ]:
                     try:
                         conn.execute(text(sql))

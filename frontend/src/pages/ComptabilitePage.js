@@ -25,6 +25,41 @@ const fmtDate = (value) => {
   });
 };
 
+const fmtDateJour = (value) => {
+  if (!value) return '—';
+  const d = new Date(`${String(value).slice(0, 10)}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return String(value);
+  return d.toLocaleDateString('fr-FR');
+};
+
+const todayISO = () => {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+};
+
+const ESPECE_TYPE_LABELS = { RENTREE: 'Rentrée', SORTIE: 'Sortie' };
+const ESPECE_MODE_LABELS = { ESPECES: 'Espèces', BANQUE: 'Banque', CHEQUE: 'Chèque' };
+const ESPECE_STATUT_LABELS = {
+  BROUILLON: 'Brouillon',
+  VALIDE: 'Validé',
+  ANNULEE: 'Annulée',
+  APPROUVEE: 'Approuvée',
+};
+const ESPECE_AUDIT_LABELS = {
+  CREATE: 'Création',
+  UPDATE: 'Modification',
+  VALIDATE: 'Validation',
+  CANCEL: 'Annulation',
+};
+
+const statutBadgeClass = (statut) => {
+  if (statut === 'VALIDE') return 'compta-badge-vert';
+  if (statut === 'BROUILLON') return 'compta-badge-orange';
+  if (statut === 'APPROUVEE') return 'compta-badge-bleu';
+  return 'compta-badge-gris';
+};
+
 const apiError = (err) => {
   const detail = err?.response?.data?.detail;
   if (!detail) return err?.message || 'Erreur inconnue';
@@ -68,6 +103,7 @@ export default function ComptabilitePage() {
     { id: 'import', label: '📥 Import' },
     { id: 'transactions', label: '📋 Transactions UV' },
     { id: 'soldes', label: '💰 Soldes PDV' },
+    { id: 'especes', label: '💵 Rentrées / Sorties' },
     { id: 'inconnus', label: '⚠️ Numéros à rattacher' },
   ];
 
@@ -76,7 +112,7 @@ export default function ComptabilitePage() {
       <div className="compta-header">
         <div>
           <h1>💰 Comptabilité</h1>
-          <p>Relevés UV des PDV — import Excel, transactions, soldes et numéros à rattacher</p>
+          <p>Relevés UV des PDV — import Excel, transactions, soldes, opérations espèces et numéros à rattacher</p>
         </div>
       </div>
 
@@ -96,6 +132,7 @@ export default function ComptabilitePage() {
       {activeTab === 'import' && <ImportTab />}
       {activeTab === 'transactions' && <TransactionsTab />}
       {activeTab === 'soldes' && <SoldesTab />}
+      {activeTab === 'especes' && <EspecesTab />}
       {activeTab === 'inconnus' && <InconnusTab />}
     </div>
   );
@@ -998,6 +1035,821 @@ function RattacherModal({ group, onClose, onDone }) {
                   {attachingId === p.id ? 'Rattachement…' : 'Sélectionner →'}
                 </span>
               </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Onglet Rentrées / Sorties (opérations espèces)
+// ─────────────────────────────────────────────────────────────────────────────
+
+function EspecesTab() {
+  const [form, setForm] = useState({
+    date: todayISO(),
+    type: 'RENTREE',
+    montant: '',
+    mode: 'ESPECES',
+    nom_banque: '',
+    num_cheque: '',
+    num_recu: '',
+  });
+  const [pdvSearch, setPdvSearch] = useState('');
+  const [selectedPdv, setSelectedPdv] = useState(null);
+  const [apercu, setApercu] = useState(null);
+  const [editing, setEditing] = useState(null);
+  const [error, setError] = useState(null);
+  const [success, setSuccess] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [histo, setHisto] = useState(null);
+  const [filters, setFilters] = useState({
+    type: '',
+    statut: '',
+    depuis: '',
+    jusquA: '',
+    q: '',
+  });
+  const [page, setPage] = useState(0);
+
+  const term = pdvSearch.trim();
+
+  useEffect(() => {
+    setPage(0);
+  }, [filters.type, filters.statut, filters.depuis, filters.jusquA, filters.q]);
+
+  const { data: pdvResults, isFetching: pdvFetching, error: pdvError } = useQuery(
+    ['compta-espece-pdv-search', term],
+    async () => {
+      const { data } = await api.get('/pdvs', { params: { search: term, limit: 20 } });
+      return data;
+    },
+    { enabled: term.length >= 2, refetchOnWindowFocus: false },
+  );
+
+  const { data: listData, isLoading, isFetching, error: listError, refetch } = useQuery(
+    ['compta-especes', filters, page],
+    async () => {
+      const params = { skip: page * 50, limit: 50 };
+      if (filters.type) params.type = filters.type;
+      if (filters.statut) params.statut = filters.statut;
+      if (filters.depuis) params.depuis = filters.depuis;
+      if (filters.jusquA) params.jusqu_a = filters.jusquA;
+      if (filters.q.trim()) params.q = filters.q.trim();
+      const { data } = await api.get('/compta/especes', { params });
+      return data;
+    },
+    { keepPreviousData: true, refetchOnWindowFocus: false },
+  );
+
+  const items = listData?.items || [];
+  const count = listData?.count || 0;
+  const totalPages = Math.max(1, Math.ceil(count / 50));
+
+  const fallbackRentrees = items
+    .filter((it) => it.type === 'RENTREE' && it.statut !== 'ANNULEE')
+    .reduce((acc, it) => acc + Number(it.montant || 0), 0);
+  const fallbackSorties = items
+    .filter((it) => it.type === 'SORTIE' && it.statut !== 'ANNULEE')
+    .reduce((acc, it) => acc + Number(it.montant || 0), 0);
+  const totalRentrees = listData?.totaux?.total_rentrees ?? fallbackRentrees;
+  const totalSorties = listData?.totaux?.total_sorties ?? fallbackSorties;
+  const soldeEspeces = listData?.totaux?.solde_especes ?? (totalRentrees - totalSorties);
+
+  const resetForm = () => {
+    setForm({
+      date: todayISO(),
+      type: 'RENTREE',
+      montant: '',
+      mode: 'ESPECES',
+      nom_banque: '',
+      num_cheque: '',
+      num_recu: '',
+    });
+    setSelectedPdv(null);
+    setPdvSearch('');
+  };
+
+  const setFormField = (key, value) => {
+    setForm((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const setFilter = (key, value) => {
+    setFilters((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const selectPdv = (p) => {
+    setSelectedPdv(p);
+    setPdvSearch('');
+    setError(null);
+  };
+
+  const buildPayload = () => {
+    if (!selectedPdv) return { error: 'Sélectionnez un PDV.' };
+    if (!form.date) return { error: 'La date est obligatoire.' };
+    const montantNum = Number(form.montant);
+    if (
+      form.montant === ''
+      || !Number.isFinite(montantNum)
+      || !Number.isInteger(montantNum)
+      || montantNum <= 0
+    ) {
+      return { error: 'Le montant doit être un entier FCFA supérieur à 0.' };
+    }
+    if (form.mode === 'BANQUE' && !form.nom_banque.trim()) {
+      return { error: 'Le nom de la banque est obligatoire pour un paiement par banque.' };
+    }
+    if (form.mode === 'CHEQUE' && !form.num_cheque.trim()) {
+      return { error: 'Le numéro de chèque est obligatoire pour un paiement par chèque.' };
+    }
+    return {
+      payload: {
+        pdv_id: selectedPdv.id,
+        date: form.date,
+        type: form.type,
+        montant: montantNum,
+        mode: form.mode,
+        nom_banque: form.mode === 'BANQUE' ? form.nom_banque.trim() : null,
+        num_cheque: form.mode === 'CHEQUE' ? form.num_cheque.trim() : null,
+        num_recu: form.num_recu.trim() || null,
+      },
+    };
+  };
+
+  const handleApercu = () => {
+    const res = buildPayload();
+    if (res.error) {
+      setError(res.error);
+      setSuccess(null);
+      return;
+    }
+    setError(null);
+    setSuccess(null);
+    setApercu({ payload: res.payload, editingId: editing ? editing.id : null });
+  };
+
+  const handleConfirm = async () => {
+    if (!apercu) return;
+    setSaving(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      if (apercu.editingId) {
+        await api.patch(`/compta/especes/${apercu.editingId}`, apercu.payload);
+        setSuccess('Opération modifiée.');
+      } else {
+        const { data: created } = await api.post('/compta/especes', apercu.payload);
+        try {
+          await api.post(`/compta/especes/${created.id}/valider`);
+          setSuccess('Opération enregistrée et validée.');
+        } catch (valErr) {
+          setSuccess(null);
+          setError(
+            `Opération enregistrée en brouillon, mais validation impossible : ${apiError(valErr)}`,
+          );
+        }
+      }
+      setApercu(null);
+      setEditing(null);
+      resetForm();
+      refetch();
+    } catch (e) {
+      setError(apiError(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const startEdit = (it) => {
+    if (!it.modifiable) return;
+    setEditing(it);
+    setApercu(null);
+    setError(null);
+    setSuccess(null);
+    setPdvSearch('');
+    setSelectedPdv({
+      id: it.pdv_id,
+      numero_pdv: it.pdv_numero,
+      nom: it.pdv_nom,
+      zone: it.zone,
+      superviseur: it.superviseur,
+      gestionnaire: it.gestionnaire,
+    });
+    setForm({
+      date: it.date ? String(it.date).slice(0, 10) : todayISO(),
+      type: it.type || 'RENTREE',
+      montant: it.montant !== undefined && it.montant !== null ? String(it.montant) : '',
+      mode: it.mode || 'ESPECES',
+      nom_banque: it.nom_banque || '',
+      num_cheque: it.num_cheque || '',
+      num_recu: it.num_recu || '',
+    });
+    if (typeof window !== 'undefined' && window.scrollTo) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  const cancelEdit = () => {
+    setEditing(null);
+    setApercu(null);
+    setError(null);
+    setSuccess(null);
+    resetForm();
+  };
+
+  const annulerOperation = async (it) => {
+    if (!it.modifiable) return;
+    const ok = window.confirm(
+      `Annuler l'opération du ${fmtDateJour(it.date)} (${fmtMontant(it.montant)} FCFA) ?`,
+    );
+    if (!ok) return;
+    setError(null);
+    setSuccess(null);
+    try {
+      await api.delete(`/compta/especes/${it.id}`);
+      setSuccess('Opération annulée.');
+      if (editing && editing.id === it.id) {
+        setEditing(null);
+        setApercu(null);
+        resetForm();
+      }
+      refetch();
+    } catch (e) {
+      setError(apiError(e));
+    }
+  };
+
+  const validerOperation = async (it) => {
+    setError(null);
+    setSuccess(null);
+    try {
+      await api.post(`/compta/especes/${it.id}/valider`);
+      setSuccess('Opération validée.');
+      refetch();
+    } catch (e) {
+      setError(apiError(e));
+    }
+  };
+
+  return (
+    <>
+      <div className="compta-card">
+        <div className="compta-head-row">
+          <div>
+            <h2 style={{ margin: 0 }}>
+              {editing
+                ? `Modifier l’opération #${editing.id}`
+                : 'Saisie d’une opération en espèces'}
+            </h2>
+            <p className="compta-hint" style={{ margin: '4px 0 0' }}>
+              Aperçu obligatoire avant enregistrement. Modification et annulation possibles
+              pendant 7 jours après création.
+            </p>
+          </div>
+          {editing && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={cancelEdit}>
+              Annuler la modification
+            </button>
+          )}
+        </div>
+
+        {error && <div className="compta-error">{error}</div>}
+        {success && <div className="compta-success">{success}</div>}
+
+        {apercu ? (
+          <div className="compta-recap">
+            <h3>Aperçu de l’opération</h3>
+            <div className="compta-recap-grid">
+              <div>
+                <span className="label">PDV</span>
+                <span className="value">
+                  {selectedPdv ? `${selectedPdv.numero_pdv} — ${selectedPdv.nom}` : '—'}
+                </span>
+              </div>
+              <div>
+                <span className="label">Date</span>
+                <span className="value">{fmtDateJour(apercu.payload.date)}</span>
+              </div>
+              <div>
+                <span className="label">Type</span>
+                <span className="value">
+                  <span
+                    className={`compta-badge ${
+                      apercu.payload.type === 'RENTREE'
+                        ? 'compta-badge-vert'
+                        : 'compta-badge-rouge'
+                    }`}
+                  >
+                    {ESPECE_TYPE_LABELS[apercu.payload.type] || apercu.payload.type}
+                  </span>
+                </span>
+              </div>
+              <div>
+                <span className="label">Montant</span>
+                <span className="value" style={{ whiteSpace: 'nowrap' }}>
+                  {fmtMontant(apercu.payload.montant)} FCFA
+                </span>
+              </div>
+              <div>
+                <span className="label">Mode</span>
+                <span className="value">
+                  {ESPECE_MODE_LABELS[apercu.payload.mode] || apercu.payload.mode}
+                  {apercu.payload.mode === 'BANQUE' && apercu.payload.nom_banque
+                    ? ` — ${apercu.payload.nom_banque}`
+                    : ''}
+                  {apercu.payload.mode === 'CHEQUE' && apercu.payload.num_cheque
+                    ? ` — N° ${apercu.payload.num_cheque}`
+                    : ''}
+                </span>
+              </div>
+              <div>
+                <span className="label">N° de reçu</span>
+                <span className="value">{apercu.payload.num_recu || '—'}</span>
+              </div>
+            </div>
+            <div className="compta-actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={handleConfirm}
+                disabled={saving}
+              >
+                {saving
+                  ? 'Enregistrement…'
+                  : apercu.editingId
+                    ? 'Confirmer la modification'
+                    : 'Confirmer et valider'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => setApercu(null)}
+                disabled={saving}
+              >
+                Modifier
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="compta-form-grid">
+              <div className="field">
+                <label>Date</label>
+                <input
+                  type="date"
+                  value={form.date}
+                  onChange={(e) => setFormField('date', e.target.value)}
+                />
+              </div>
+
+              <div className="field" style={{ gridColumn: 'span 2' }}>
+                <label>PDV (recherche à partir de 2 chiffres)</label>
+                {selectedPdv ? (
+                  <div className="compta-pdv-selected">
+                    <span>
+                      <strong>{selectedPdv.numero_pdv}</strong> — {selectedPdv.nom}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => {
+                        setSelectedPdv(null);
+                        setPdvSearch('');
+                      }}
+                    >
+                      Changer
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <input
+                      type="text"
+                      value={pdvSearch}
+                      onChange={(e) => setPdvSearch(e.target.value)}
+                      placeholder="N° PDV ou nom du PDV…"
+                    />
+                    {term.length > 0 && term.length < 2 && (
+                      <div className="compta-hint" style={{ margin: 0 }}>
+                        Saisissez au moins 2 caractères.
+                      </div>
+                    )}
+                    {term.length >= 2 && pdvFetching && (
+                      <div className="compta-hint" style={{ margin: 0 }}>Recherche…</div>
+                    )}
+                    {pdvError && <div className="compta-error">{apiError(pdvError)}</div>}
+                    {term.length >= 2 && !pdvFetching
+                      && !pdvError
+                      && (pdvResults || []).length === 0 && (
+                        <div className="compta-hint" style={{ margin: 0 }}>
+                          Aucun PDV trouvé.
+                        </div>
+                      )}
+                    {(pdvResults || []).length > 0 && (
+                      <div className="compta-result-list">
+                        {(pdvResults || []).map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            className="compta-result-item"
+                            onClick={() => selectPdv(p)}
+                          >
+                            <span>
+                              <span className="nom">{p.numero_pdv} — {p.nom}</span>
+                              <br />
+                              <span className="meta">
+                                {[p.zone, p.quartier, p.superviseur]
+                                  .filter(Boolean)
+                                  .join(' · ') || '—'}
+                              </span>
+                            </span>
+                            <span className="meta">Sélectionner →</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+
+              <div className="field">
+                <label>Type</label>
+                <select
+                  value={form.type}
+                  onChange={(e) => setFormField('type', e.target.value)}
+                >
+                  <option value="RENTREE">Rentrée (entrée en caisse)</option>
+                  <option value="SORTIE">Sortie (sortie de caisse)</option>
+                </select>
+              </div>
+
+              <div className="field">
+                <label>Montant (FCFA entier)</label>
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  inputMode="numeric"
+                  value={form.montant}
+                  onChange={(e) => setFormField('montant', e.target.value)}
+                  placeholder="Ex. 150000"
+                />
+              </div>
+
+              <div className="field">
+                <label>Mode de paiement</label>
+                <select
+                  value={form.mode}
+                  onChange={(e) => setFormField('mode', e.target.value)}
+                >
+                  <option value="ESPECES">Espèces</option>
+                  <option value="BANQUE">Banque</option>
+                  <option value="CHEQUE">Chèque</option>
+                </select>
+              </div>
+
+              {form.mode === 'BANQUE' && (
+                <div className="field">
+                  <label>Nom de la banque</label>
+                  <input
+                    type="text"
+                    value={form.nom_banque}
+                    onChange={(e) => setFormField('nom_banque', e.target.value)}
+                    placeholder="Ex. BOA, Ecobank…"
+                  />
+                </div>
+              )}
+
+              {form.mode === 'CHEQUE' && (
+                <div className="field">
+                  <label>N° du chèque</label>
+                  <input
+                    type="text"
+                    value={form.num_cheque}
+                    onChange={(e) => setFormField('num_cheque', e.target.value)}
+                    placeholder="Ex. 0023456"
+                  />
+                </div>
+              )}
+
+              <div className="field">
+                <label>N° de reçu</label>
+                <input
+                  type="text"
+                  value={form.num_recu}
+                  onChange={(e) => setFormField('num_recu', e.target.value)}
+                  placeholder="Ex. REC-2025-001"
+                />
+              </div>
+            </div>
+
+            <div className="compta-actions">
+              <button type="button" className="btn btn-primary" onClick={handleApercu}>
+                Aperçu
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+
+      <div className="compta-card">
+        <div className="compta-head-row">
+          <div>
+            <h2 style={{ margin: 0 }}>Opérations espèces</h2>
+            <p className="compta-hint" style={{ margin: '4px 0 0' }}>
+              Triées par date décroissante. Les opérations annulées ne sont pas comptées
+              dans les totaux.
+            </p>
+          </div>
+        </div>
+
+        <div className="compta-grid">
+          <Stat label="Total rentrées" value={fmtMontant(totalRentrees)} tone="vert" />
+          <Stat label="Total sorties" value={fmtMontant(totalSorties)} tone="rouge" />
+          <Stat label="Solde espèces" value={fmtMontant(soldeEspeces)} tone="orange" />
+        </div>
+
+        <div className="compta-filters">
+          <div className="field" style={{ minWidth: 130 }}>
+            <label>Type</label>
+            <select
+              value={filters.type}
+              onChange={(e) => setFilter('type', e.target.value)}
+            >
+              <option value="">Tous</option>
+              <option value="RENTREE">Rentrées</option>
+              <option value="SORTIE">Sorties</option>
+            </select>
+          </div>
+          <div className="field" style={{ minWidth: 130 }}>
+            <label>Statut</label>
+            <select
+              value={filters.statut}
+              onChange={(e) => setFilter('statut', e.target.value)}
+            >
+              <option value="">Tous</option>
+              <option value="BROUILLON">Brouillon</option>
+              <option value="VALIDE">Validé</option>
+              <option value="ANNULEE">Annulée</option>
+            </select>
+          </div>
+          <div className="field">
+            <label>Depuis</label>
+            <input
+              type="date"
+              value={filters.depuis}
+              onChange={(e) => setFilter('depuis', e.target.value)}
+            />
+          </div>
+          <div className="field">
+            <label>Jusqu’à</label>
+            <input
+              type="date"
+              value={filters.jusquA}
+              onChange={(e) => setFilter('jusquA', e.target.value)}
+            />
+          </div>
+          <div className="field" style={{ flex: 1, minWidth: 220 }}>
+            <label>Recherche (PDV, reçu, banque, auteur)</label>
+            <input
+              type="text"
+              value={filters.q}
+              onChange={(e) => setFilter('q', e.target.value)}
+              placeholder="Ex. 1234, REC-2025-001, BOA…"
+            />
+          </div>
+        </div>
+
+        {listError && <div className="compta-error">{apiError(listError)}</div>}
+
+        {isLoading ? (
+          <div className="compta-muted">Chargement des opérations…</div>
+        ) : items.length === 0 ? (
+          <div className="compta-muted">Aucune opération espèces pour ces filtres.</div>
+        ) : (
+          <div className="table-wrapper">
+            <table>
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>PDV</th>
+                  <th>Type</th>
+                  <th>Montant</th>
+                  <th>Mode</th>
+                  <th>N° reçu</th>
+                  <th>Auteur</th>
+                  <th>Statut</th>
+                  <th>Délai</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((it) => {
+                  const modifiable = it.modifiable !== undefined
+                    ? it.modifiable
+                    : it.modifiable_encore_jours > 0
+                      && it.statut !== 'ANNULEE'
+                      && it.statut !== 'APPROUVEE';
+                  return (
+                    <tr key={it.id}>
+                      <td style={{ whiteSpace: 'nowrap' }}>{fmtDateJour(it.date)}</td>
+                      <td>
+                        <div className="compta-pdv-cell">
+                          <span className="num">{it.pdv_numero || '—'}</span>
+                          <span className="nom">{it.pdv_nom || '—'}</span>
+                        </div>
+                      </td>
+                      <td>
+                        <span
+                          className={`compta-badge ${
+                            it.type === 'RENTREE'
+                              ? 'compta-badge-vert'
+                              : 'compta-badge-rouge'
+                          }`}
+                        >
+                          {ESPECE_TYPE_LABELS[it.type] || it.type}
+                        </span>
+                      </td>
+                      <td
+                        className="compta-montant"
+                        style={{ whiteSpace: 'nowrap', fontWeight: 700 }}
+                      >
+                        {fmtMontant(it.montant)}
+                      </td>
+                      <td style={{ whiteSpace: 'nowrap' }}>
+                        {ESPECE_MODE_LABELS[it.mode] || it.mode}
+                        {it.mode === 'BANQUE' && it.nom_banque ? (
+                          <div className="compta-hint" style={{ margin: 0 }}>
+                            {it.nom_banque}
+                          </div>
+                        ) : null}
+                        {it.mode === 'CHEQUE' && it.num_cheque ? (
+                          <div className="compta-hint" style={{ margin: 0 }}>
+                            N° {it.num_cheque}
+                          </div>
+                        ) : null}
+                      </td>
+                      <td style={{ whiteSpace: 'nowrap' }}>{it.num_recu || '—'}</td>
+                      <td style={{ whiteSpace: 'nowrap' }}>{it.auteur_nom || '—'}</td>
+                      <td>
+                        <span className={`compta-badge ${statutBadgeClass(it.statut)}`}>
+                          {ESPECE_STATUT_LABELS[it.statut] || it.statut}
+                        </span>
+                      </td>
+                      <td style={{ whiteSpace: 'nowrap' }}>
+                        {modifiable
+                          ? `modifiable encore ${it.modifiable_encore_jours} j`
+                          : 'Verrouillé'}
+                      </td>
+                      <td>
+                        <div className="compta-table-actions">
+                          {it.statut === 'BROUILLON' && (
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              onClick={() => validerOperation(it)}
+                            >
+                              Valider
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => startEdit(it)}
+                            disabled={!modifiable}
+                            title={!modifiable ? 'Verrouillé' : undefined}
+                          >
+                            Modifier
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => annulerOperation(it)}
+                            disabled={!modifiable}
+                            title={!modifiable ? 'Verrouillé' : undefined}
+                          >
+                            Annuler
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => setHisto(it)}
+                          >
+                            Historique
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        <div className="compta-pagination">
+          {isFetching && !isLoading && <span>Mise à jour…</span>}
+          <span>
+            {count} opération(s) · page {page + 1} / {totalPages}
+          </span>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => setPage((p) => Math.max(0, p - 1))}
+            disabled={page <= 0}
+          >
+            ← Précédent
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => setPage((p) => p + 1)}
+            disabled={page + 1 >= totalPages}
+          >
+            Suivant →
+          </button>
+        </div>
+      </div>
+
+      {histo && (
+        <EspeceHistoriqueModal espece={histo} onClose={() => setHisto(null)} />
+      )}
+    </>
+  );
+}
+
+function EspeceHistoriqueModal({ espece, onClose }) {
+  const { data, isLoading, error } = useQuery(
+    ['compta-espece-historique', espece.id],
+    async () => {
+      const { data: res } = await api.get(`/compta/especes/${espece.id}/historique`);
+      return res;
+    },
+    { refetchOnWindowFocus: false },
+  );
+
+  const items = data?.items || [];
+
+  return (
+    <div className="compta-modal-overlay" onClick={onClose}>
+      <div className="compta-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="compta-modal-head">
+          <div>
+            <h2>Historique — opération #{espece.id}</h2>
+            <p>
+              {fmtDateJour(espece.date)} · {espece.pdv_numero || '—'} — {espece.pdv_nom || '—'}
+              {' · '}
+              {fmtMontant(espece.montant)} FCFA
+            </p>
+          </div>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
+            ✕ Fermer
+          </button>
+        </div>
+
+        {error && <div className="compta-error">{apiError(error)}</div>}
+
+        {isLoading ? (
+          <div className="compta-muted">Chargement de l’historique…</div>
+        ) : items.length === 0 ? (
+          <div className="compta-muted">Aucune entrée d’audit pour cette opération.</div>
+        ) : (
+          <div className="compta-audit-list">
+            {items.map((h) => (
+              <div key={h.id} className="compta-audit-item">
+                <div className="compta-audit-head">
+                  <span
+                    className={`compta-badge ${
+                      h.action === 'CREATE'
+                        ? 'compta-badge-vert'
+                        : h.action === 'CANCEL'
+                          ? 'compta-badge-rouge'
+                          : h.action === 'VALIDATE'
+                            ? 'compta-badge-orange'
+                            : 'compta-badge-gris'
+                    }`}
+                  >
+                    {ESPECE_AUDIT_LABELS[h.action] || h.action}
+                  </span>
+                  <span style={{ whiteSpace: 'nowrap' }}>{fmtDate(h.created_at)}</span>
+                  <span>{h.auteur_nom || '—'}</span>
+                </div>
+                <div className="compta-audit-values">
+                  {h.ancienne_valeur && (
+                    <div>
+                      <span className="label">Avant</span>
+                      <pre>{JSON.stringify(h.ancienne_valeur, null, 2)}</pre>
+                    </div>
+                  )}
+                  {h.nouvelle_valeur && (
+                    <div>
+                      <span className="label">Après</span>
+                      <pre>{JSON.stringify(h.nouvelle_valeur, null, 2)}</pre>
+                    </div>
+                  )}
+                </div>
+              </div>
             ))}
           </div>
         )}

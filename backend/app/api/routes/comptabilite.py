@@ -10,21 +10,27 @@ import io
 import math
 import re
 import unicodedata
-from datetime import date, datetime, timedelta
+from datetime import date, date as date_cls, datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Optional
 
 import openpyxl
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.api.routes.auth import get_current_user
 from app.models.user import User
 from app.models.pdv import PDV
-from app.models.comptabilite import ComptaImport, ComptaLigneUV, ComptaNumeroInconnu
+from app.models.comptabilite import (
+    ComptaAudit,
+    ComptaEspece,
+    ComptaImport,
+    ComptaLigneUV,
+    ComptaNumeroInconnu,
+)
 
 router = APIRouter(prefix="/compta", tags=["Comptabilité"])
 
@@ -1473,3 +1479,673 @@ def rattacher_numero(
         "nb_numeros_rattaches": len(rows),
         "nb_lignes_rattachees": nb_lignes_creees,
     }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Lot 2 — Opérations espèces (rentrées / sorties) + audit
+# ─────────────────────────────────────────────────────────────────────────────
+
+ESPECE_TYPES = ("RENTREE", "SORTIE")
+ESPECE_MODES = ("ESPECES", "BANQUE", "CHEQUE")
+ESPECE_STATUTS = ("BROUILLON", "VALIDE", "ANNULEE", "APPROUVEE")
+ESPECE_AUDIT_TABLE = "compta_especes"
+ESPECE_DELAI_JOURS = 7
+
+
+def _parse_date_operation(value) -> date_cls:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        raise HTTPException(status_code=400, detail="date manquante")
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date_cls):
+        return value
+    dt = _parse_query_date(str(value), end=False)
+    if dt is None:
+        raise HTTPException(status_code=400, detail="date invalide")
+    return dt.date()
+
+
+def _valider_champs_espece(type_, montant, mode, nom_banque, num_cheque, num_recu) -> dict:
+    """Valide et normalise les champs métier d'une opération espèces."""
+    type_norm = str(type_ or "").strip().upper()
+    if type_norm not in ESPECE_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail="type invalide : RENTREE ou SORTIE attendu",
+        )
+    mode_norm = str(mode or "").strip().upper()
+    if mode_norm not in ESPECE_MODES:
+        raise HTTPException(
+            status_code=400,
+            detail="mode invalide : ESPECES, BANQUE ou CHEQUE attendu",
+        )
+    if isinstance(montant, bool) or montant is None:
+        raise HTTPException(status_code=400, detail="montant invalide")
+    try:
+        montant_int = int(montant)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="montant invalide")
+    if isinstance(montant, float) and not montant.is_integer():
+        raise HTTPException(status_code=400, detail="Le montant doit être un entier (FCFA)")
+    if montant_int <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Le montant doit être supérieur à 0",
+        )
+
+    nom_banque_norm = (
+        str(nom_banque).strip()[:120]
+        if nom_banque is not None and str(nom_banque).strip()
+        else None
+    )
+    num_cheque_norm = (
+        str(num_cheque).strip()[:60]
+        if num_cheque is not None and str(num_cheque).strip()
+        else None
+    )
+    num_recu_norm = (
+        str(num_recu).strip()[:60]
+        if num_recu is not None and str(num_recu).strip()
+        else None
+    )
+
+    if mode_norm == "BANQUE":
+        if not nom_banque_norm:
+            raise HTTPException(
+                status_code=400,
+                detail="Nom de banque obligatoire pour un paiement par banque",
+            )
+        num_cheque_norm = None
+    elif mode_norm == "CHEQUE":
+        if not num_cheque_norm:
+            raise HTTPException(
+                status_code=400,
+                detail="Numéro de chèque obligatoire pour un paiement par chèque",
+            )
+        nom_banque_norm = None
+    else:
+        nom_banque_norm = None
+        num_cheque_norm = None
+
+    return {
+        "type": type_norm,
+        "montant": montant_int,
+        "mode": mode_norm,
+        "nom_banque": nom_banque_norm,
+        "num_cheque": num_cheque_norm,
+        "num_recu": num_recu_norm,
+    }
+
+
+def _espece_snapshot(espece: ComptaEspece) -> dict:
+    """Instantané JSON-sérialisable pour le journal d'audit."""
+    return {
+        "id": espece.id,
+        "pdv_id": espece.pdv_id,
+        "date": _iso(espece.date),
+        "type": espece.type,
+        "montant": int(espece.montant or 0),
+        "mode": espece.mode,
+        "nom_banque": espece.nom_banque,
+        "num_cheque": espece.num_cheque,
+        "num_recu": espece.num_recu,
+        "auteur_id": espece.auteur_id,
+        "statut": espece.statut,
+        "motif": espece.motif,
+        "modifiable_jusqu_a": _iso(espece.modifiable_jusqu_a),
+        "created_at": _iso(espece.created_at),
+        "updated_at": _iso(espece.updated_at),
+    }
+
+
+def _espece_item(espece: ComptaEspece, pdv: Optional[PDV], auteur: Optional[User], now=None) -> dict:
+    now = now or datetime.utcnow()
+    until = _naive(espece.modifiable_jusqu_a)
+    reste_secondes = (until - now).total_seconds() if until is not None else 0
+    encore_jours = int(math.ceil(reste_secondes / 86400.0)) if reste_secondes > 0 else 0
+    modifiable = bool(
+        espece.statut not in ("ANNULEE", "APPROUVEE")
+        and until is not None
+        and now <= until
+    )
+    item = _espece_snapshot(espece)
+    item.update({
+        "pdv_id": pdv.id if pdv is not None else espece.pdv_id,
+        "pdv_numero": pdv.numero_pdv if pdv is not None else None,
+        "pdv_nom": pdv.nom if pdv is not None else None,
+        "zone": pdv.zone if pdv is not None else None,
+        "superviseur": pdv.superviseur if pdv is not None else None,
+        "gestionnaire": pdv.gestionnaire if pdv is not None else None,
+        "auteur_nom": _display_user(auteur),
+        "modifiable_encore_jours": encore_jours,
+        "modifiable": modifiable,
+    })
+    return item
+
+
+def _ajouter_audit(
+    db: Session,
+    espece: ComptaEspece,
+    action: str,
+    auteur_id: Optional[int],
+    ancienne,
+    nouvelle,
+) -> None:
+    db.add(ComptaAudit(
+        table_nom=ESPECE_AUDIT_TABLE,
+        enregistrement_id=espece.id,
+        action=action,
+        ancienne_valeur=ancienne,
+        nouvelle_valeur=nouvelle,
+        auteur_id=auteur_id,
+        created_at=datetime.utcnow(),
+    ))
+
+
+def _get_pdv_autorise(db: Session, pdv_id: int, user: User, role: str) -> PDV:
+    pdv = db.query(PDV).filter(PDV.id == pdv_id).first()
+    if pdv is None:
+        raise HTTPException(status_code=404, detail="PDV introuvable")
+    if not _pdv_in_scope(pdv, user, role):
+        raise HTTPException(status_code=403, detail="PDV hors de votre périmètre")
+    return pdv
+
+
+def _charger_espece_autorisee(
+    db: Session, espece_id: int, user: User, role: str,
+):
+    espece = db.query(ComptaEspece).filter(ComptaEspece.id == espece_id).first()
+    if espece is None:
+        raise HTTPException(status_code=404, detail="Opération introuvable")
+    pdv = db.query(PDV).filter(PDV.id == espece.pdv_id).first()
+    if pdv is None:
+        raise HTTPException(status_code=404, detail="PDV introuvable")
+    if not _pdv_in_scope(pdv, user, role):
+        raise HTTPException(status_code=403, detail="Opération hors de votre périmètre")
+    return espece, pdv
+
+
+class EspeceCreateBody(BaseModel):
+    pdv_id: int
+    date: str
+    type: str
+    montant: int
+    mode: str
+    nom_banque: Optional[str] = None
+    num_cheque: Optional[str] = None
+    num_recu: Optional[str] = None
+
+
+class EspeceUpdateBody(BaseModel):
+    pdv_id: Optional[int] = None
+    date: Optional[str] = None
+    type: Optional[str] = None
+    montant: Optional[int] = None
+    mode: Optional[str] = None
+    nom_banque: Optional[str] = None
+    num_cheque: Optional[str] = None
+    num_recu: Optional[str] = None
+
+
+@router.post("/especes")
+def creer_espece(
+    body: EspeceCreateBody,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Crée une opération espèces en BROUILLON (aperçu confirmé côté UI)."""
+    role = _require_scope(current_user)
+    pdv = _get_pdv_autorise(db, body.pdv_id, current_user, role)
+    date_op = _parse_date_operation(body.date)
+    champs = _valider_champs_espece(
+        body.type, body.montant, body.mode,
+        body.nom_banque, body.num_cheque, body.num_recu,
+    )
+    now = datetime.utcnow()
+    espece = ComptaEspece(
+        pdv_id=pdv.id,
+        date=date_op,
+        auteur_id=current_user.id,
+        statut="BROUILLON",
+        modifiable_jusqu_a=now + timedelta(days=ESPECE_DELAI_JOURS),
+        created_at=now,
+        updated_at=now,
+        **champs,
+    )
+    try:
+        db.add(espece)
+        db.flush()
+        _ajouter_audit(
+            db, espece, "CREATE", current_user.id, None, _espece_snapshot(espece),
+        )
+        db.commit()
+        db.refresh(espece)
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Création impossible : {exc}")
+    return _espece_item(espece, pdv, current_user)
+
+
+@router.post("/especes/{espece_id}/valider")
+def valider_espece(
+    espece_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    role = _require_scope(current_user)
+    espece, pdv = _charger_espece_autorisee(db, espece_id, current_user, role)
+    if (
+        espece.auteur_id != current_user.id
+        and role not in FULL_ACCESS_ROLES
+        and role != "gestionnaire"
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Validation réservée à l'auteur, à un gestionnaire ou à un "
+                "administrateur du périmètre"
+            ),
+        )
+    if espece.statut != "BROUILLON":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cette opération est déjà {espece.statut.lower()} : validation impossible",
+        )
+    now = datetime.utcnow()
+    ancienne = _espece_snapshot(espece)
+    try:
+        espece.statut = "VALIDE"
+        espece.updated_at = now
+        db.flush()
+        _ajouter_audit(
+            db, espece, "VALIDATE", current_user.id, ancienne, _espece_snapshot(espece),
+        )
+        db.commit()
+        db.refresh(espece)
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Validation impossible : {exc}")
+    auteur = db.query(User).filter(User.id == espece.auteur_id).first()
+    return _espece_item(espece, pdv, auteur)
+
+
+@router.patch("/especes/{espece_id}")
+def modifier_espece(
+    espece_id: int,
+    body: EspeceUpdateBody,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    role = _require_scope(current_user)
+    espece, pdv = _charger_espece_autorisee(db, espece_id, current_user, role)
+    now = datetime.utcnow()
+    if now > _naive(espece.modifiable_jusqu_a):
+        raise HTTPException(status_code=403, detail="Modification impossible après 7 jours")
+    if espece.statut in ("ANNULEE", "APPROUVEE"):
+        raise HTTPException(
+            status_code=403,
+            detail="Opération verrouillée : modification impossible",
+        )
+
+    provided = body.model_dump(exclude_unset=True)
+    if not provided:
+        raise HTTPException(status_code=400, detail="Aucune modification fournie")
+
+    new_pdv = pdv
+    if "pdv_id" in provided and provided["pdv_id"] is not None:
+        if provided["pdv_id"] != espece.pdv_id:
+            new_pdv = _get_pdv_autorise(db, int(provided["pdv_id"]), current_user, role)
+    new_date = (
+        _parse_date_operation(provided["date"])
+        if "date" in provided else espece.date
+    )
+    raw_type = provided["type"] if "type" in provided else espece.type
+    raw_montant = provided["montant"] if "montant" in provided else espece.montant
+    raw_mode = provided["mode"] if "mode" in provided else espece.mode
+    raw_nom_banque = (
+        provided["nom_banque"] if "nom_banque" in provided else espece.nom_banque
+    )
+    raw_num_cheque = (
+        provided["num_cheque"] if "num_cheque" in provided else espece.num_cheque
+    )
+    raw_num_recu = (
+        provided["num_recu"] if "num_recu" in provided else espece.num_recu
+    )
+    champs = _valider_champs_espece(
+        raw_type, raw_montant, raw_mode, raw_nom_banque, raw_num_cheque, raw_num_recu,
+    )
+
+    ancienne = _espece_snapshot(espece)
+    try:
+        espece.pdv_id = new_pdv.id
+        espece.date = new_date
+        espece.type = champs["type"]
+        espece.montant = champs["montant"]
+        espece.mode = champs["mode"]
+        espece.nom_banque = champs["nom_banque"]
+        espece.num_cheque = champs["num_cheque"]
+        espece.num_recu = champs["num_recu"]
+        espece.updated_at = now
+        db.flush()
+        _ajouter_audit(
+            db, espece, "UPDATE", current_user.id, ancienne, _espece_snapshot(espece),
+        )
+        db.commit()
+        db.refresh(espece)
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Modification impossible : {exc}")
+    auteur = db.query(User).filter(User.id == espece.auteur_id).first()
+    return _espece_item(espece, new_pdv, auteur)
+
+
+@router.delete("/especes/{espece_id}")
+def annuler_espece(
+    espece_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Annule logiquement l'opération (statut ANNULEE, aucune suppression physique)."""
+    role = _require_scope(current_user)
+    espece, pdv = _charger_espece_autorisee(db, espece_id, current_user, role)
+    now = datetime.utcnow()
+    if now > _naive(espece.modifiable_jusqu_a):
+        raise HTTPException(status_code=403, detail="Suppression impossible après 7 jours")
+    if espece.statut in ("ANNULEE", "APPROUVEE"):
+        raise HTTPException(
+            status_code=403,
+            detail="Opération verrouillée : suppression impossible",
+        )
+    ancienne = _espece_snapshot(espece)
+    try:
+        espece.statut = "ANNULEE"
+        espece.updated_at = now
+        db.flush()
+        _ajouter_audit(
+            db, espece, "CANCEL", current_user.id, ancienne, _espece_snapshot(espece),
+        )
+        db.commit()
+        db.refresh(espece)
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Annulation impossible : {exc}")
+    auteur = db.query(User).filter(User.id == espece.auteur_id).first()
+    return _espece_item(espece, pdv, auteur)
+
+
+@router.get("/especes")
+def lister_especes(
+    gestionnaire: Optional[str] = Query(None),
+    superviseur: Optional[str] = Query(None),
+    pdv: Optional[str] = Query(None),
+    type: Optional[str] = Query(None),
+    mode: Optional[str] = Query(None),
+    statut: Optional[str] = Query(None),
+    depuis: Optional[str] = Query(None),
+    jusqu_a: Optional[str] = Query(None),
+    q: Optional[str] = Query(None),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    role = _require_scope(current_user)
+    query = (
+        db.query(ComptaEspece, PDV, User)
+        .join(PDV, PDV.id == ComptaEspece.pdv_id)
+        .outerjoin(User, User.id == ComptaEspece.auteur_id)
+    )
+    query = _apply_pdv_scope(query, current_user, role)
+
+    if gestionnaire and gestionnaire.strip():
+        query = query.filter(PDV.gestionnaire.ilike(f"%{gestionnaire.strip()}%"))
+    if superviseur and superviseur.strip():
+        query = query.filter(PDV.superviseur.ilike(f"%{superviseur.strip()}%"))
+    if pdv and pdv.strip():
+        p = pdv.strip()
+        if p.isdigit():
+            query = query.filter(or_(
+                PDV.id == int(p),
+                PDV.numero_pdv.ilike(f"%{p}%"),
+            ))
+        else:
+            query = query.filter(or_(
+                PDV.numero_pdv.ilike(f"%{p}%"),
+                PDV.nom.ilike(f"%{p}%"),
+            ))
+    if type and type.strip():
+        t = type.strip().upper()
+        if t not in ESPECE_TYPES:
+            raise HTTPException(status_code=400, detail="type invalide : RENTREE ou SORTIE attendu")
+        query = query.filter(ComptaEspece.type == t)
+    if mode and mode.strip():
+        m = mode.strip().upper()
+        if m not in ESPECE_MODES:
+            raise HTTPException(status_code=400, detail="mode invalide : ESPECES, BANQUE ou CHEQUE attendu")
+        query = query.filter(ComptaEspece.mode == m)
+    if statut and statut.strip():
+        s = statut.strip().upper()
+        if s not in ESPECE_STATUTS:
+            raise HTTPException(status_code=400, detail="statut invalide")
+        query = query.filter(ComptaEspece.statut == s)
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        query = query.filter(or_(
+            PDV.numero_pdv.ilike(like),
+            PDV.nom.ilike(like),
+            ComptaEspece.num_recu.ilike(like),
+            ComptaEspece.num_cheque.ilike(like),
+            ComptaEspece.nom_banque.ilike(like),
+            ComptaEspece.motif.ilike(like),
+            User.nom.ilike(like),
+            User.prenom.ilike(like),
+        ))
+
+    dt_from = _parse_query_date(depuis, end=False)
+    dt_to = _parse_query_date(jusqu_a, end=True)
+    if dt_from is not None:
+        query = query.filter(ComptaEspece.date >= dt_from.date())
+    if dt_to is not None:
+        query = query.filter(ComptaEspece.date <= dt_to.date())
+
+    count = query.count()
+    totals = (
+        query
+        .filter(ComptaEspece.statut != "ANNULEE")
+        .with_entities(
+            func.count(ComptaEspece.id),
+            func.coalesce(func.sum(case(
+                (ComptaEspece.type == "RENTREE", ComptaEspece.montant), else_=0,
+            )), 0),
+            func.coalesce(func.sum(case(
+                (ComptaEspece.type == "SORTIE", ComptaEspece.montant), else_=0,
+            )), 0),
+        )
+        .first()
+    )
+    nb_operations = int(totals[0] or 0) if totals else 0
+    total_rentrees = int(totals[1] or 0) if totals else 0
+    total_sorties = int(totals[2] or 0) if totals else 0
+
+    rows = (
+        query.order_by(
+            ComptaEspece.date.desc(),
+            ComptaEspece.created_at.desc(),
+            ComptaEspece.id.desc(),
+        )
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )
+    now = datetime.utcnow()
+    items = [
+        _espece_item(espece, pdv_obj, auteur, now)
+        for espece, pdv_obj, auteur in rows
+    ]
+    return {
+        "count": count,
+        "items": items,
+        "totaux": {
+            "nb_operations": nb_operations,
+            "total_rentrees": total_rentrees,
+            "total_sorties": total_sorties,
+            "solde_especes": total_rentrees - total_sorties,
+        },
+    }
+
+
+@router.get("/especes/resume")
+def resume_especes(
+    date: Optional[str] = Query(None),
+    gestionnaire: Optional[str] = Query(None),
+    superviseur: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    role = _require_scope(current_user)
+    if date is not None and str(date).strip():
+        target = _parse_date_operation(date)
+    else:
+        target = date_cls.today()
+
+    query = (
+        db.query(ComptaEspece, PDV)
+        .join(PDV, PDV.id == ComptaEspece.pdv_id)
+        .filter(
+            ComptaEspece.date == target,
+            ComptaEspece.statut != "ANNULEE",
+        )
+    )
+    query = _apply_pdv_scope(query, current_user, role)
+    if gestionnaire and gestionnaire.strip():
+        query = query.filter(PDV.gestionnaire.ilike(f"%{gestionnaire.strip()}%"))
+    if superviseur and superviseur.strip():
+        query = query.filter(PDV.superviseur.ilike(f"%{superviseur.strip()}%"))
+
+    totaux = (
+        query.with_entities(
+            func.count(ComptaEspece.id),
+            func.coalesce(func.sum(case(
+                (ComptaEspece.type == "RENTREE", ComptaEspece.montant), else_=0,
+            )), 0),
+            func.coalesce(func.sum(case(
+                (ComptaEspece.type == "SORTIE", ComptaEspece.montant), else_=0,
+            )), 0),
+        ).first()
+    )
+    nb_operations = int(totaux[0] or 0) if totaux else 0
+    total_rentrees = int(totaux[1] or 0) if totaux else 0
+    total_sorties = int(totaux[2] or 0) if totaux else 0
+
+    par_mode_rows = (
+        query.with_entities(
+            ComptaEspece.mode,
+            func.coalesce(func.sum(case(
+                (ComptaEspece.type == "RENTREE", ComptaEspece.montant), else_=0,
+            )), 0),
+            func.coalesce(func.sum(case(
+                (ComptaEspece.type == "SORTIE", ComptaEspece.montant), else_=0,
+            )), 0),
+        )
+        .group_by(ComptaEspece.mode)
+        .all()
+    )
+    par_mode_map = {
+        m: {"rentrees": 0, "sorties": 0} for m in ESPECE_MODES
+    }
+    for mode_row, rentrees, sorties in par_mode_rows:
+        m = str(mode_row or "").upper()
+        par_mode_map.setdefault(m, {"rentrees": 0, "sorties": 0})
+        par_mode_map[m] = {
+            "rentrees": int(rentrees or 0),
+            "sorties": int(sorties or 0),
+        }
+    par_mode = [
+        {
+            "mode": m,
+            "montant": vals["rentrees"] - vals["sorties"],
+            "rentrees": vals["rentrees"],
+            "sorties": vals["sorties"],
+        }
+        for m, vals in par_mode_map.items()
+    ]
+
+    par_sup_rows = (
+        query.with_entities(
+            PDV.superviseur,
+            func.coalesce(func.sum(case(
+                (ComptaEspece.type == "RENTREE", ComptaEspece.montant), else_=0,
+            )), 0),
+            func.coalesce(func.sum(case(
+                (ComptaEspece.type == "SORTIE", ComptaEspece.montant), else_=0,
+            )), 0),
+        )
+        .group_by(PDV.superviseur)
+        .all()
+    )
+    par_superviseur = [
+        {
+            "superviseur": sup if sup else "Non affecté",
+            "rentrees": int(rentrees or 0),
+            "sorties": int(sorties or 0),
+        }
+        for sup, rentrees, sorties in par_sup_rows
+    ]
+    par_superviseur.sort(key=lambda x: x["superviseur"] or "")
+
+    return {
+        "date": target.isoformat(),
+        "nb_operations": nb_operations,
+        "total_rentrees": total_rentrees,
+        "total_sorties": total_sorties,
+        "solde_especes": total_rentrees - total_sorties,
+        "par_mode": par_mode,
+        "par_superviseur": par_superviseur,
+    }
+
+
+@router.get("/especes/{espece_id}/historique")
+def historique_espece(
+    espece_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    role = _require_scope(current_user)
+    espece, _pdv = _charger_espece_autorisee(db, espece_id, current_user, role)
+    rows = (
+        db.query(ComptaAudit, User)
+        .outerjoin(User, User.id == ComptaAudit.auteur_id)
+        .filter(
+            ComptaAudit.table_nom == ESPECE_AUDIT_TABLE,
+            ComptaAudit.enregistrement_id == espece.id,
+        )
+        .order_by(ComptaAudit.created_at.desc(), ComptaAudit.id.desc())
+        .all()
+    )
+    items = [
+        {
+            "id": audit.id,
+            "table_nom": audit.table_nom,
+            "enregistrement_id": audit.enregistrement_id,
+            "action": audit.action,
+            "ancienne_valeur": audit.ancienne_valeur,
+            "nouvelle_valeur": audit.nouvelle_valeur,
+            "auteur_id": audit.auteur_id,
+            "auteur_nom": _display_user(auteur),
+            "created_at": _iso(audit.created_at),
+        }
+        for audit, auteur in rows
+    ]
+    return {"count": len(items), "items": items}
