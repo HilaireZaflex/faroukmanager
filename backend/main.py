@@ -32,6 +32,13 @@ app = FastAPI(
     description="Système de gestion intelligente du réseau PDV - Orange Mali"
 )
 
+# TEMP DEBUG
+@app.exception_handler(Exception)
+async def debug_compta_exc(request, exc):
+    from fastapi.responses import JSONResponse
+    return JSONResponse(status_code=500, content={"detail": f"{type(exc).__name__}: {exc}"})
+
+
 # Servir les fichiers uploadés comme fichiers statiques.
 # Le dossier `reclamations/` est VOLONTAIREMENT EXCLU : ses pièces jointes ne sont
 # accessibles que via l'endpoint authentifié
