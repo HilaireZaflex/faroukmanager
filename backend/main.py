@@ -81,6 +81,7 @@ from app.api.routes.reclamations import router as reclamations_router
 from app.api.routes.eval_superviseurs import router as eval_sup_router
 from app.api.routes.kaabu import router as kaabu_router
 from app.api.routes.pdv_visites import router as pdv_visites_router
+from app.api.routes.comptabilite import router as comptabilite_router
 app.include_router(challenge_router, prefix="/api", tags=["Challenge Orange Awards"])
 app.include_router(nafama_router, prefix="/api", tags=["NAFAMA"])
 app.include_router(energia_router, prefix="/api", tags=["Vente Energia"])
@@ -117,6 +118,7 @@ app.include_router(formations.router, prefix="/api", tags=["Suivi Formation"])
 app.include_router(activations.router, prefix="/api", tags=["Suivi des activations"])
 app.include_router(push.router, prefix="/api", tags=["Notifications push"])
 app.include_router(pdv_visites_router, prefix="/api", tags=["Rapports de visite PDV"])
+app.include_router(comptabilite_router, prefix="/api", tags=["Comptabilité"])
 
 @app.post("/api/rapports/generer-superviseur")
 async def generer_rapport_superviseur(request: Request):
@@ -353,6 +355,54 @@ async def auto_migrate():
         "CREATE TABLE IF NOT EXISTS pdv_visites (id SERIAL PRIMARY KEY, pdv_id INTEGER NOT NULL REFERENCES pdvs(id), user_id INTEGER NOT NULL REFERENCES users(id), type VARCHAR(20), commentaire TEXT, latitude DOUBLE PRECISION, longitude DOUBLE PRECISION, created_at TIMESTAMP DEFAULT NOW())",
         "CREATE INDEX IF NOT EXISTS ix_pdv_visites_pdv ON pdv_visites (pdv_id)",
         "CREATE INDEX IF NOT EXISTS ix_pdv_visites_user ON pdv_visites (user_id)",
+        # ── Comptabilité : imports de relevés UV, lignes UV et quarantaine ──
+        """CREATE TABLE IF NOT EXISTS comptabilite_imports (
+            id SERIAL PRIMARY KEY,
+            gestionnaire_id INTEGER REFERENCES users(id),
+            fichier_nom VARCHAR(255),
+            hash VARCHAR(64),
+            date_import TIMESTAMP DEFAULT NOW() NOT NULL,
+            periode_debut TIMESTAMP,
+            periode_fin TIMESTAMP,
+            nb_lignes INTEGER DEFAULT 0,
+            nb_doublons INTEGER DEFAULT 0,
+            nb_inconnus INTEGER DEFAULT 0,
+            nb_remplacees INTEGER DEFAULT 0,
+            statut VARCHAR(20) DEFAULT 'OK',
+            created_by INTEGER REFERENCES users(id)
+        )""",
+        "CREATE INDEX IF NOT EXISTS ix_comptabilite_imports_hash ON comptabilite_imports (hash)",
+        "CREATE INDEX IF NOT EXISTS ix_comptabilite_imports_gestionnaire ON comptabilite_imports (gestionnaire_id)",
+        "CREATE INDEX IF NOT EXISTS ix_comptabilite_imports_date ON comptabilite_imports (date_import)",
+        """CREATE TABLE IF NOT EXISTS comptabilite_lignes_uv (
+            id SERIAL PRIMARY KEY,
+            import_id INTEGER NOT NULL REFERENCES comptabilite_imports(id) ON DELETE CASCADE,
+            pdv_id INTEGER NOT NULL REFERENCES pdvs(id),
+            numero_pdv VARCHAR(100),
+            date_heure TIMESTAMP NOT NULL,
+            envoie BIGINT DEFAULT 0,
+            retour BIGINT DEFAULT 0,
+            solde_uv BIGINT DEFAULT 0
+        )""",
+        "CREATE INDEX IF NOT EXISTS ix_comptabilite_lignes_uv_import ON comptabilite_lignes_uv (import_id)",
+        "CREATE INDEX IF NOT EXISTS ix_comptabilite_lignes_uv_pdv ON comptabilite_lignes_uv (pdv_id)",
+        "CREATE INDEX IF NOT EXISTS ix_comptabilite_lignes_uv_date ON comptabilite_lignes_uv (date_heure)",
+        "CREATE INDEX IF NOT EXISTS ix_comptabilite_lignes_uv_numero ON comptabilite_lignes_uv (numero_pdv)",
+        """CREATE TABLE IF NOT EXISTS compta_numeros_inconnus (
+            id SERIAL PRIMARY KEY,
+            import_id INTEGER NOT NULL REFERENCES comptabilite_imports(id) ON DELETE CASCADE,
+            numero VARCHAR(100),
+            date_heure TIMESTAMP,
+            envoie BIGINT DEFAULT 0,
+            retour BIGINT DEFAULT 0,
+            statut VARCHAR(20) DEFAULT 'A_RATTACHER',
+            pdv_rattache_id INTEGER REFERENCES pdvs(id),
+            created_at TIMESTAMP DEFAULT NOW() NOT NULL
+        )""",
+        "CREATE INDEX IF NOT EXISTS ix_compta_numeros_inconnus_import ON compta_numeros_inconnus (import_id)",
+        "CREATE INDEX IF NOT EXISTS ix_compta_numeros_inconnus_numero ON compta_numeros_inconnus (numero)",
+        "CREATE INDEX IF NOT EXISTS ix_compta_numeros_inconnus_statut ON compta_numeros_inconnus (statut)",
+        "CREATE INDEX IF NOT EXISTS ix_compta_numeros_inconnus_pdv ON compta_numeros_inconnus (pdv_rattache_id)",
     ]
     try:
         with engine.connect() as conn:
@@ -462,6 +512,54 @@ async def auto_migrate():
                     "CREATE TABLE IF NOT EXISTS pdv_visites (id INTEGER PRIMARY KEY AUTOINCREMENT, pdv_id INTEGER NOT NULL REFERENCES pdvs(id), user_id INTEGER NOT NULL REFERENCES users(id), type VARCHAR(20), commentaire TEXT, latitude FLOAT, longitude FLOAT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
                     "CREATE INDEX IF NOT EXISTS ix_pdv_visites_pdv ON pdv_visites (pdv_id)",
                     "CREATE INDEX IF NOT EXISTS ix_pdv_visites_user ON pdv_visites (user_id)",
+                    # ── Comptabilité (parité SQLite) ──
+                    """CREATE TABLE IF NOT EXISTS comptabilite_imports (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        gestionnaire_id INTEGER REFERENCES users(id),
+                        fichier_nom VARCHAR(255),
+                        hash VARCHAR(64),
+                        date_import TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                        periode_debut TIMESTAMP,
+                        periode_fin TIMESTAMP,
+                        nb_lignes INTEGER DEFAULT 0,
+                        nb_doublons INTEGER DEFAULT 0,
+                        nb_inconnus INTEGER DEFAULT 0,
+                        nb_remplacees INTEGER DEFAULT 0,
+                        statut VARCHAR(20) DEFAULT 'OK',
+                        created_by INTEGER REFERENCES users(id)
+                    )""",
+                    "CREATE INDEX IF NOT EXISTS ix_comptabilite_imports_hash ON comptabilite_imports (hash)",
+                    "CREATE INDEX IF NOT EXISTS ix_comptabilite_imports_gestionnaire ON comptabilite_imports (gestionnaire_id)",
+                    "CREATE INDEX IF NOT EXISTS ix_comptabilite_imports_date ON comptabilite_imports (date_import)",
+                    """CREATE TABLE IF NOT EXISTS comptabilite_lignes_uv (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        import_id INTEGER NOT NULL REFERENCES comptabilite_imports(id) ON DELETE CASCADE,
+                        pdv_id INTEGER NOT NULL REFERENCES pdvs(id),
+                        numero_pdv VARCHAR(100),
+                        date_heure TIMESTAMP NOT NULL,
+                        envoie BIGINT DEFAULT 0,
+                        retour BIGINT DEFAULT 0,
+                        solde_uv BIGINT DEFAULT 0
+                    )""",
+                    "CREATE INDEX IF NOT EXISTS ix_comptabilite_lignes_uv_import ON comptabilite_lignes_uv (import_id)",
+                    "CREATE INDEX IF NOT EXISTS ix_comptabilite_lignes_uv_pdv ON comptabilite_lignes_uv (pdv_id)",
+                    "CREATE INDEX IF NOT EXISTS ix_comptabilite_lignes_uv_date ON comptabilite_lignes_uv (date_heure)",
+                    "CREATE INDEX IF NOT EXISTS ix_comptabilite_lignes_uv_numero ON comptabilite_lignes_uv (numero_pdv)",
+                    """CREATE TABLE IF NOT EXISTS compta_numeros_inconnus (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        import_id INTEGER NOT NULL REFERENCES comptabilite_imports(id) ON DELETE CASCADE,
+                        numero VARCHAR(100),
+                        date_heure TIMESTAMP,
+                        envoie BIGINT DEFAULT 0,
+                        retour BIGINT DEFAULT 0,
+                        statut VARCHAR(20) DEFAULT 'A_RATTACHER',
+                        pdv_rattache_id INTEGER REFERENCES pdvs(id),
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
+                    )""",
+                    "CREATE INDEX IF NOT EXISTS ix_compta_numeros_inconnus_import ON compta_numeros_inconnus (import_id)",
+                    "CREATE INDEX IF NOT EXISTS ix_compta_numeros_inconnus_numero ON compta_numeros_inconnus (numero)",
+                    "CREATE INDEX IF NOT EXISTS ix_compta_numeros_inconnus_statut ON compta_numeros_inconnus (statut)",
+                    "CREATE INDEX IF NOT EXISTS ix_compta_numeros_inconnus_pdv ON compta_numeros_inconnus (pdv_rattache_id)",
                 ]:
                     try:
                         conn.execute(text(sql))
@@ -502,6 +600,11 @@ async def auto_migrate():
             ensure_activations_menu()
         except Exception as e:
             print(f"⚠️ ensure_activations_menu : {e}")
+        try:
+            from app.api.routes.role_permissions import ensure_comptabilite_menu
+            ensure_comptabilite_menu()
+        except Exception as e:
+            print(f"⚠️ ensure_comptabilite_menu : {e}")
         try:
             from app.core.database import SessionLocal
             from app.services.formation_import import assurer_modules_defaut

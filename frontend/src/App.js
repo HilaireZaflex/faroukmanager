@@ -48,6 +48,7 @@ import EvaluationsPage from './pages/EvaluationsPage';
 import ActiviteConnexionsPage from './pages/ActiviteConnexionsPage';
 import NotificationsPushPage from './pages/NotificationsPushPage';
 import RapportsVisitePage from './pages/RapportsVisitePage';
+import ComptabilitePage from './pages/ComptabilitePage';
 
 // Layout
 import Layout from './components/layout/Layout';
@@ -204,6 +205,7 @@ function App() {
 
                 {/* ── Routes protégées par menu ── */}
                 <Route path="/pdvs" element={<MenuRoute menuId="pdvs"><PDVsPage /></MenuRoute>} />
+                <Route path="/comptabilite" element={<MenuRoute menuId="comptabilite"><ComptabilitePage /></MenuRoute>} />
                 <Route path="/pdvs/:id" element={<MenuRoute menuId="pdvs"><PDVDetailPage /></MenuRoute>} />
                 <Route path="/prospection" element={<MenuRoute menuId="prospection"><ProspectionPage /></MenuRoute>} />
                 <Route path="/prospection-energia" element={<MenuRoute menuId="prospection_energia"><ProspectionEnergiaPage /></MenuRoute>} />

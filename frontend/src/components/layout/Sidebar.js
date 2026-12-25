@@ -170,6 +170,7 @@ export default function Sidebar({ mobileOpen, onMobileClose }) {
             <div className="nav-divider"/>
             {!collapsed && <div className="nav-section-label">Gestion</div>}
             {can('pdvs')        && nl('/pdvs',         Store,       'Points de Vente')}
+            {can('comptabilite') && nl('/comptabilite', DollarSign,  '💰 Comptabilité')}
             {can('challenge')   && nl('/challenge',    Trophy,      '🏆 Orange Awards 2026')}
             {can('formations') && nl('/suivi-formation', GraduationCap, '🎓 Suivi Formation')}
             {can('prospection') && nl('/prospection',  UserPlus,    'Prospection OM')}

@@ -8,6 +8,7 @@ export const DEFAULT_DASHBOARDS = []; // Aucun dashboard par défaut — doit ê
 // Mapping menu → route(s)
 export const MENU_ROUTES = {
   pdvs:         ['/pdvs'],
+  comptabilite: ['/comptabilite'],
   formations:   ['/suivi-formation'],
   activations:  ['/activations'],
   prospection:  ['/prospection'],

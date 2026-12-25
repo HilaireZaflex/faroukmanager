@@ -1,0 +1,1475 @@
+"""Routes API Comptabilité — relevés UV des PDV.
+
+Import de relevés Excel (openpyxl), lignes UV, soldes par PDV et quarantaine
+des numéros de PDV inconnus.
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+import math
+import re
+import unicodedata
+from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from typing import Optional
+
+import openpyxl
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from pydantic import BaseModel
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
+from app.api.routes.auth import get_current_user
+from app.models.user import User
+from app.models.pdv import PDV
+from app.models.comptabilite import ComptaImport, ComptaLigneUV, ComptaNumeroInconnu
+
+router = APIRouter(prefix="/compta", tags=["Comptabilité"])
+
+# Rôles qui voient tout le réseau. Les autres rôles du module sont filtrés.
+FULL_ACCESS_ROLES = {"admin", "manager", "rc", "conformite"}
+SCOPED_ROLES = {"gestionnaire", "superviseur"}
+IMPORT_LIMIT = 20000
+MAX_ERREURS_RENVOYEES = 200
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Périmètre / rôles
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _role(user: User) -> str:
+    return str(user.role).lower().replace("userrole.", "")
+
+
+def _user_full_name(user: Optional[User]) -> str:
+    if user is None:
+        return ""
+    if user.prenom and user.prenom.strip():
+        return f"{user.prenom} {user.nom}".strip()
+    return (user.nom or "").strip()
+
+
+def _display_user(user: Optional[User]) -> Optional[str]:
+    if user is None:
+        return None
+    nom = f"{user.prenom or ''} {user.nom or ''}".strip()
+    return nom or user.email
+
+
+def _require_scope(user: User) -> str:
+    role = _role(user)
+    if role not in FULL_ACCESS_ROLES and role not in SCOPED_ROLES:
+        raise HTTPException(
+            status_code=403,
+            detail="Module Comptabilité non autorisé pour ce rôle",
+        )
+    return role
+
+
+def _name_eq(column, name: str):
+    """Égalité insensible à la casse et aux espaces (noms de gestionnaire/superviseur)."""
+    return func.lower(func.trim(column)) == (name or "").strip().lower()
+
+
+def _same_name(value: Optional[str], name: Optional[str]) -> bool:
+    return (value or "").strip().lower() == (name or "").strip().lower()
+
+
+def _apply_pdv_scope(query, user: User, role: str):
+    """Restreint une requête contenant l'entité PDV au périmètre de l'utilisateur."""
+    if role == "gestionnaire":
+        query = query.filter(_name_eq(PDV.gestionnaire, _user_full_name(user)))
+    elif role == "superviseur":
+        query = query.filter(_name_eq(PDV.superviseur, _user_full_name(user)))
+    return query
+
+
+def _scope_pdv_ids_select(user: User, role: str):
+    if role == "gestionnaire":
+        return select(PDV.id).where(_name_eq(PDV.gestionnaire, _user_full_name(user)))
+    if role == "superviseur":
+        return select(PDV.id).where(_name_eq(PDV.superviseur, _user_full_name(user)))
+    return None
+
+
+def _pdv_in_scope(pdv, user: User, role: str) -> bool:
+    if role in FULL_ACCESS_ROLES:
+        return True
+    if role == "gestionnaire":
+        return _same_name(pdv.gestionnaire, _user_full_name(user))
+    if role == "superviseur":
+        return _same_name(pdv.superviseur, _user_full_name(user))
+    return False
+
+
+def _visible_import_ids_select(user: User, role: str):
+    """Sous-requête des imports visibles par l'utilisateur (None = tous)."""
+    if role in FULL_ACCESS_ROLES:
+        return None
+    if role == "gestionnaire":
+        line_imports = (
+            select(ComptaLigneUV.import_id)
+            .join(PDV, PDV.id == ComptaLigneUV.pdv_id)
+            .where(_name_eq(PDV.gestionnaire, _user_full_name(user)))
+        )
+        return select(ComptaImport.id).where(or_(
+            ComptaImport.gestionnaire_id == user.id,
+            ComptaImport.created_by == user.id,
+            ComptaImport.id.in_(line_imports),
+        ))
+    if role == "superviseur":
+        line_imports = (
+            select(ComptaLigneUV.import_id)
+            .join(PDV, PDV.id == ComptaLigneUV.pdv_id)
+            .where(_name_eq(PDV.superviseur, _user_full_name(user)))
+        )
+        return select(ComptaImport.id).where(or_(
+            ComptaImport.created_by == user.id,
+            ComptaImport.id.in_(line_imports),
+        ))
+    # Autres rôles : aucun import visible (déjà bloqués par _require_scope).
+    return select(ComptaImport.id).where(ComptaImport.id == -1)
+
+
+def _apply_import_scope(query, user: User, role: str):
+    vis = _visible_import_ids_select(user, role)
+    if vis is not None:
+        query = query.filter(ComptaImport.id.in_(vis))
+    return query
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Parsing Excel (tolérant accents / casse / espaces)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _normaliser_texte(value) -> str:
+    if value is None:
+        return ""
+    s = str(value)
+    s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode("ascii")
+    s = s.lower()
+    s = re.sub(r"[^a-z0-9]+", " ", s).strip()
+    return s
+
+
+def _champ_entete(value) -> Optional[str]:
+    """Associe un libellé de colonne normalisé à un champ métier."""
+    h = _normaliser_texte(value)
+    if not h:
+        return None
+    # Colonnes spécifiques avant les libellés génériques.
+    if "partie" in h or "correspondante" in h:
+        return "numero_pdv"
+    if h in (
+        "numero pdv", "num pdv", "no pdv", "n pdv", "numero de pdv",
+        "numero du pdv", "compte", "numero compte", "n compte",
+        "numero de compte", "pdv", "n pdv",
+    ):
+        return "numero_pdv"
+    if "compte" in h:
+        return "numero_pdv"
+    if "debit" in h:
+        return "envoie"
+    if "credit" in h:
+        return "retour"
+    if "date" in h or "heure" in h:
+        return "date_heure"
+    if h in (
+        "numero", "num", "no", "n", "numero ligne", "num ligne",
+        "no ligne", "n ligne", "numero de ligne", "n de ligne",
+    ):
+        return "numero"
+    if h.startswith("numero") or h.startswith("num "):
+        return "numero"
+    return None
+
+
+def _mapper_entetes(row) -> dict:
+    mapping = {}
+    for idx, cell in enumerate(row):
+        champ = _champ_entete(cell)
+        if champ and champ not in mapping:
+            mapping[champ] = idx
+    return mapping
+
+
+def _entete_valide(mapping: dict) -> bool:
+    return (
+        "date_heure" in mapping
+        and "numero_pdv" in mapping
+        and ("envoie" in mapping or "retour" in mapping)
+    )
+
+
+def _est_vide(value) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _lire_feuille(contents: bytes):
+    """Lit la feuille active et retourne (mapping entêtes, [(n° ligne, row)])."""
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(contents), read_only=True, data_only=True)
+    except Exception:
+        raise HTTPException(
+            status_code=400,
+            detail="Fichier Excel illisible. Utilisez un fichier .xlsx valide.",
+        )
+    try:
+        ws = wb.active
+        if ws is None:
+            ws = wb[wb.sheetnames[0]]
+        it = ws.iter_rows(values_only=True)
+
+        mapping = None
+        row_no = 0
+        # L'entête peut être précédée de quelques lignes de titre.
+        for _ in range(30):
+            try:
+                row = next(it)
+            except StopIteration:
+                break
+            row_no += 1
+            m = _mapper_entetes(row)
+            if _entete_valide(m):
+                mapping = m
+                break
+        if mapping is None:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Colonnes introuvables. Colonnes attendues : Numéro, "
+                    "Date et Heure, Partie correspondante, Débit, Crédit."
+                ),
+            )
+
+        data_rows = []
+        while True:
+            try:
+                row = next(it)
+            except StopIteration:
+                break
+            row_no += 1
+            if row is None or all(_est_vide(c) for c in row):
+                continue
+            data_rows.append((row_no, row))
+            if len(data_rows) > IMPORT_LIMIT:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Le fichier dépasse la limite de {IMPORT_LIMIT} lignes.",
+                )
+        if not data_rows:
+            raise HTTPException(status_code=400, detail="Le fichier ne contient aucune ligne de données.")
+        return mapping, data_rows
+    finally:
+        try:
+            wb.close()
+        except Exception:
+            pass
+
+
+def _normaliser_numero(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return str(value)
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, (float, Decimal)):
+        try:
+            f = float(value)
+            if math.isfinite(f) and f.is_integer():
+                return str(int(f))
+        except Exception:
+            pass
+        return str(value).strip()
+    s = str(value).strip()
+    if not s:
+        return ""
+    s = s.strip("'\" ")
+    if re.fullmatch(r"\d+\.0+", s):
+        s = s.split(".", 1)[0]
+    return s.strip()
+
+
+def _parse_datetime(value) -> Optional[datetime]:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=None) if value.tzinfo else value
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day)
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float, Decimal)):
+        try:
+            return _excel_serial_to_datetime(float(value))
+        except Exception:
+            return None
+    s = str(value).strip()
+    if not s:
+        return None
+    s = s.replace("\u00a0", " ").replace("\u202f", " ")
+    s = s.replace(" à ", " ").replace("T", " ")
+    s = re.sub(r"\s+", " ", s)
+    # Heures écrites « 12h30 » / « 12 h 30 ».
+    s = re.sub(
+        r"(\d{1,2})\s*h\s*(\d{2})(?::(\d{2}))?",
+        lambda m: f"{m.group(1)}:{m.group(2)}" + (f":{m.group(3)}" if m.group(3) else ""),
+        s,
+        flags=re.IGNORECASE,
+    )
+    formats = (
+        "%d/%m/%Y %H:%M:%S",
+        "%d/%m/%Y %H:%M",
+        "%d/%m/%Y",
+        "%d-%m-%Y %H:%M:%S",
+        "%d-%m-%Y %H:%M",
+        "%d-%m-%Y",
+        "%d.%m.%Y %H:%M:%S",
+        "%d.%m.%Y %H:%M",
+        "%d.%m.%Y",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%Y-%m-%d",
+        "%Y/%m/%d %H:%M:%S",
+        "%Y/%m/%d %H:%M",
+        "%Y/%m/%d",
+        "%d/%m/%y %H:%M:%S",
+        "%d/%m/%y %H:%M",
+        "%d/%m/%y",
+    )
+    for fmt in formats:
+        try:
+            return datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return dt.replace(tzinfo=None) if dt.tzinfo else dt
+    except ValueError:
+        pass
+    if re.fullmatch(r"\d+(\.\d+)?", s):
+        try:
+            return _excel_serial_to_datetime(float(s))
+        except Exception:
+            pass
+    try:
+        from dateutil import parser as date_parser
+        dt = date_parser.parse(s, dayfirst=True, fuzzy=False)
+        return dt.replace(tzinfo=None) if dt.tzinfo else dt
+    except Exception:
+        return None
+
+
+def _excel_serial_to_datetime(value: float) -> Optional[datetime]:
+    if value <= 0 or not math.isfinite(value):
+        return None
+    from openpyxl.utils.datetime import from_excel
+    dt = from_excel(value)
+    if isinstance(dt, datetime):
+        return dt.replace(tzinfo=None) if dt.tzinfo else dt
+    if isinstance(dt, date):
+        return datetime(dt.year, dt.month, dt.day)
+    return None
+
+
+def _parse_montant(value) -> int:
+    """Montant FCFA entier : accepte nombres, espaces, FCFA, virgules/points."""
+    if value is None:
+        return 0
+    if isinstance(value, bool):
+        raise ValueError("montant invalide")
+    if isinstance(value, int):
+        return int(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("montant invalide")
+        return int(round(value))
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise ValueError("montant invalide")
+        return int(value.to_integral_value(rounding=ROUND_HALF_UP))
+    s = str(value).strip()
+    if not s:
+        return 0
+    s = s.replace("\u00a0", " ").replace("\u202f", " ").replace(" ", "")
+    s = s.upper()
+    for token in ("FCFA", "F CFA", "CFA", "XOF"):
+        s = s.replace(token, "")
+    s = re.sub(r"[^0-9,.\-+]", "", s)
+    if not s or s in ("-", "+", ".", ","):
+        return 0
+    sign = -1 if s.startswith("-") else 1
+    s = s.lstrip("+-")
+    if not s:
+        return 0
+    if "," in s and "." in s:
+        if s.rfind(",") > s.rfind("."):
+            s = s.replace(".", "").replace(",", ".")
+        else:
+            s = s.replace(",", "")
+    elif "," in s:
+        if re.fullmatch(r"\d{1,3}(,\d{3})+", s):
+            s = s.replace(",", "")
+        else:
+            s = s.replace(",", ".")
+    elif "." in s:
+        # En FCFA, « 1.234.567 » ou « 1.234 » = séparateurs de milliers.
+        if re.fullmatch(r"\d{1,3}(\.\d{3})+", s):
+            s = s.replace(".", "")
+    try:
+        d = Decimal(s)
+    except InvalidOperation:
+        raise ValueError("montant invalide")
+    return int((d * sign).to_integral_value(rounding=ROUND_HALF_UP))
+
+
+def _cell(row, mapping: dict, field: str):
+    idx = mapping.get(field)
+    if idx is None or idx >= len(row):
+        return None
+    return row[idx]
+
+
+def _parser_lignes(contents: bytes, db: Session, user: User, role: str):
+    """Parse le fichier sans écrire en base.
+
+    Retourne (lignes, erreurs, nb_lignes_fichier, mapping).
+    """
+    mapping, data_rows = _lire_feuille(contents)
+
+    pdvs = db.query(
+        PDV.id, PDV.numero_pdv, PDV.nom, PDV.gestionnaire, PDV.superviseur,
+    ).all()
+    index_pdv = {}
+    for p in pdvs:
+        key = _normaliser_numero(p.numero_pdv).upper()
+        if key:
+            index_pdv[key] = p
+
+    parsed = []
+    erreurs = []
+    for excel_row, row in data_rows:
+        item = {
+            "ligne_excel": excel_row,
+            "numero": None,
+            "numero_pdv": "",
+            "date_heure": None,
+            "envoie": 0,
+            "retour": 0,
+            "solde_uv": 0,
+            "pdv_id": None,
+            "pdv_nom": None,
+            "inconnu": False,
+            "hors_perimetre": False,
+            "erreur": None,
+            "doublon": False,
+        }
+        try:
+            item["numero"] = _normaliser_numero(_cell(row, mapping, "numero")) or None
+            num = _normaliser_numero(_cell(row, mapping, "numero_pdv"))
+            if not num:
+                raise ValueError("numéro de PDV (Partie correspondante) manquant")
+            dt = _parse_datetime(_cell(row, mapping, "date_heure"))
+            if dt is None:
+                raise ValueError("date/heure invalide ou manquante")
+            envoie = _parse_montant(_cell(row, mapping, "envoie"))
+            retour = _parse_montant(_cell(row, mapping, "retour"))
+        except ValueError as exc:
+            message = str(exc) or "ligne invalide"
+            item["erreur"] = message
+            erreurs.append(f"Ligne {excel_row} : {message}")
+            parsed.append(item)
+            continue
+
+        item["date_heure"] = dt
+        item["envoie"] = int(envoie)
+        item["retour"] = int(retour)
+        item["solde_uv"] = int(envoie) - int(retour)
+
+        pdv = index_pdv.get(num.upper())
+        if pdv is None:
+            item["numero_pdv"] = num
+            item["inconnu"] = True
+        else:
+            item["numero_pdv"] = _normaliser_numero(pdv.numero_pdv)
+            if not _pdv_in_scope(pdv, user, role):
+                item["hors_perimetre"] = True
+            else:
+                item["pdv_id"] = pdv.id
+                item["pdv_nom"] = pdv.nom
+        parsed.append(item)
+
+    return parsed, erreurs, len(data_rows), mapping
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Doublons / dates / sérialisation
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _cle(numero, date_heure, envoie, retour):
+    return (
+        _normaliser_numero(numero).upper(),
+        _naive(date_heure),
+        int(envoie or 0),
+        int(retour or 0),
+    )
+
+
+def _naive(dt):
+    if isinstance(dt, datetime) and dt.tzinfo is not None:
+        return dt.replace(tzinfo=None)
+    return dt
+
+
+def _iso(dt):
+    if isinstance(dt, (datetime, date)):
+        return dt.isoformat()
+    return dt
+
+
+def _existing_keys(db: Session, date_min, date_max, user: User, role: str) -> set:
+    """Clés déjà présentes (lignes + quarantaine) sur la période."""
+    if date_min is None or date_max is None:
+        return set()
+    keys = set()
+
+    q = db.query(
+        ComptaLigneUV.numero_pdv,
+        ComptaLigneUV.date_heure,
+        ComptaLigneUV.envoie,
+        ComptaLigneUV.retour,
+    ).filter(
+        ComptaLigneUV.date_heure >= date_min,
+        ComptaLigneUV.date_heure <= date_max,
+    )
+    pdv_scope = _scope_pdv_ids_select(user, role)
+    if pdv_scope is not None:
+        q = q.filter(ComptaLigneUV.pdv_id.in_(pdv_scope))
+    for numero, dt, envoie, retour in q.all():
+        keys.add(_cle(numero, dt, envoie, retour))
+
+    uq = db.query(
+        ComptaNumeroInconnu.numero,
+        ComptaNumeroInconnu.date_heure,
+        ComptaNumeroInconnu.envoie,
+        ComptaNumeroInconnu.retour,
+    ).filter(
+        ComptaNumeroInconnu.date_heure >= date_min,
+        ComptaNumeroInconnu.date_heure <= date_max,
+    )
+    vis = _visible_import_ids_select(user, role)
+    if vis is not None:
+        uq = uq.filter(ComptaNumeroInconnu.import_id.in_(vis))
+    for numero, dt, envoie, retour in uq.all():
+        keys.add(_cle(numero, dt, envoie, retour))
+
+    return keys
+
+
+def _parse_query_date(value: Optional[str], end: bool = False):
+    if not value:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    date_only = bool(
+        re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw)
+        or re.fullmatch(r"\d{1,2}/\d{1,2}/\d{4}", raw)
+    )
+    if date_only:
+        dt = _parse_datetime(raw)
+        if dt is None:
+            raise HTTPException(status_code=400, detail=f"Date invalide : {value}")
+        if end:
+            return dt + timedelta(days=1) - timedelta(microseconds=1)
+        return dt
+    dt = _parse_datetime(raw)
+    if dt is None:
+        raise HTTPException(status_code=400, detail=f"Date invalide : {value}")
+    return dt
+
+
+def _item_ligne(ligne: ComptaLigneUV, pdv: Optional[PDV]) -> dict:
+    envoie = int(ligne.envoie or 0)
+    retour = int(ligne.retour or 0)
+    solde = ligne.solde_uv
+    if solde is None:
+        solde = envoie - retour
+    return {
+        "id": ligne.id,
+        "numero_pdv": ligne.numero_pdv or (pdv.numero_pdv if pdv else None),
+        "pdv_nom": pdv.nom if pdv else None,
+        "date_heure": _iso(ligne.date_heure),
+        "envoie": envoie,
+        "retour": retour,
+        "solde_uv": int(solde),
+        "gestionnaire": pdv.gestionnaire if pdv else None,
+        "superviseur": pdv.superviseur if pdv else None,
+        "zone": pdv.zone if pdv else None,
+        "import_id": ligne.import_id,
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Aperçu / confirmation d'import
+# ─────────────────────────────────────────────────────────────────────────────
+
+@router.post("/import/apercu")
+async def apercu_import(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Analyse un relevé Excel SANS rien écrire en base."""
+    role = _require_scope(current_user)
+    contents = await file.read()
+    if not contents:
+        raise HTTPException(status_code=400, detail="Fichier vide")
+    digest = hashlib.sha256(contents).hexdigest()
+
+    parsed, erreurs, nb_lignes, _mapping = _parser_lignes(contents, db, current_user, role)
+
+    dates = [
+        r["date_heure"] for r in parsed
+        if r["erreur"] is None and r["date_heure"] is not None
+    ]
+    periode_debut = min(dates) if dates else None
+    periode_fin = max(dates) if dates else None
+    existing = _existing_keys(db, periode_debut, periode_fin, current_user, role) if dates else set()
+
+    seen = set()
+    nb_valides = 0
+    nb_doublons = 0
+    nb_inconnus = 0
+    nb_hors_perimetre = 0
+    nb_erreurs = 0
+
+    for r in parsed:
+        if r["erreur"] is not None:
+            nb_erreurs += 1
+            continue
+        if r["hors_perimetre"]:
+            nb_hors_perimetre += 1
+            continue
+        key = _cle(r["numero_pdv"], r["date_heure"], r["envoie"], r["retour"])
+        if key in existing or key in seen:
+            r["doublon"] = True
+            nb_doublons += 1
+            continue
+        seen.add(key)
+        if r["inconnu"]:
+            nb_inconnus += 1
+        else:
+            nb_valides += 1
+
+    # 5 exemples (lignes exploitables)
+    exemples = []
+    for r in parsed:
+        if r["erreur"] is not None or r["hors_perimetre"]:
+            continue
+        statut = "INCONNU" if r["inconnu"] else ("DOUBLON" if r["doublon"] else "OK")
+        exemples.append({
+            "ligne": r["ligne_excel"],
+            "numero": r["numero"],
+            "numero_pdv": r["numero_pdv"],
+            "pdv_id": r["pdv_id"],
+            "pdv_nom": r["pdv_nom"],
+            "date_heure": _iso(r["date_heure"]),
+            "envoie": r["envoie"],
+            "retour": r["retour"],
+            "solde_uv": r["solde_uv"],
+            "statut": statut,
+        })
+        if len(exemples) >= 5:
+            break
+
+    # Numéros inconnus agrégés par numéro.
+    agg = {}
+    for r in parsed:
+        if r["erreur"] is not None or not r["inconnu"]:
+            continue
+        numero = r["numero_pdv"]
+        a = agg.get(numero)
+        if a is None:
+            a = {
+                "numero": numero,
+                "nb_lignes": 0,
+                "total_envoie": 0,
+                "total_retour": 0,
+                "solde_uv": 0,
+                "periode_debut": r["date_heure"],
+                "periode_fin": r["date_heure"],
+                "nb_doublons": 0,
+            }
+            agg[numero] = a
+        a["nb_lignes"] += 1
+        a["total_envoie"] += r["envoie"]
+        a["total_retour"] += r["retour"]
+        a["solde_uv"] += r["solde_uv"]
+        if r["date_heure"] < a["periode_debut"]:
+            a["periode_debut"] = r["date_heure"]
+        if r["date_heure"] > a["periode_fin"]:
+            a["periode_fin"] = r["date_heure"]
+        if r["doublon"]:
+            a["nb_doublons"] += 1
+
+    inconnus = []
+    for a in sorted(agg.values(), key=lambda x: (x["numero"] or "")):
+        a["periode_debut"] = _iso(a["periode_debut"])
+        a["periode_fin"] = _iso(a["periode_fin"])
+        inconnus.append(a)
+
+    erreurs_out = erreurs[:MAX_ERREURS_RENVOYEES]
+    if len(erreurs) > MAX_ERREURS_RENVOYEES:
+        erreurs_out.append(
+            f"… {len(erreurs) - MAX_ERREURS_RENVOYEES} autre(s) erreur(s) non affichée(s)"
+        )
+
+    existant = (
+        db.query(ComptaImport)
+        .filter(ComptaImport.hash == digest, ComptaImport.statut != "ERREUR")
+        .order_by(ComptaImport.id.desc())
+        .first()
+    )
+
+    return {
+        "fichier": file.filename,
+        "hash": digest,
+        "nb_lignes": nb_lignes,
+        "nb_valides": nb_valides,
+        "nb_doublons": nb_doublons,
+        "nb_inconnus": nb_inconnus,
+        "nb_hors_perimetre": nb_hors_perimetre,
+        "nb_erreurs": nb_erreurs,
+        "periode_debut": _iso(periode_debut),
+        "periode_fin": _iso(periode_fin),
+        "exemples": exemples,
+        "inconnus": inconnus,
+        "erreurs": erreurs_out,
+        "deja_importe": existant is not None,
+        "import_existant_id": existant.id if existant else None,
+    }
+
+
+def _supprimer_periode(
+    db: Session,
+    user: User,
+    role: str,
+    target_user: Optional[User],
+    parsed_valid: list,
+    periode_debut: datetime,
+    periode_fin: datetime,
+) -> int:
+    """Mode « remplacer » : efface le relevé existant sur la période/périmètre."""
+    q = db.query(ComptaLigneUV).filter(
+        ComptaLigneUV.date_heure >= periode_debut,
+        ComptaLigneUV.date_heure <= periode_fin,
+    )
+    if role == "gestionnaire":
+        q = q.filter(ComptaLigneUV.pdv_id.in_(
+            select(PDV.id).where(_name_eq(PDV.gestionnaire, _user_full_name(user)))
+        ))
+    elif role == "superviseur":
+        q = q.filter(ComptaLigneUV.pdv_id.in_(
+            select(PDV.id).where(_name_eq(PDV.superviseur, _user_full_name(user)))
+        ))
+    elif target_user is not None:
+        q = q.filter(ComptaLigneUV.pdv_id.in_(
+            select(PDV.id).where(_name_eq(PDV.gestionnaire, _user_full_name(target_user)))
+        ))
+    else:
+        # Admin/manager/rc/conformité sans gestionnaire ciblé : on ne remplace
+        # que les PDV présents dans le fichier, pour ne pas effacer le reste du réseau.
+        ids = sorted({
+            r["pdv_id"] for r in parsed_valid if r["pdv_id"] is not None
+        })
+        if not ids:
+            q = q.filter(ComptaLigneUV.id == -1)
+        else:
+            q = q.filter(ComptaLigneUV.pdv_id.in_(ids))
+    remplacees = q.delete(synchronize_session=False) or 0
+
+    # Quarantaine de la même période (même logique de propriété).
+    uq = db.query(ComptaNumeroInconnu).filter(
+        ComptaNumeroInconnu.date_heure >= periode_debut,
+        ComptaNumeroInconnu.date_heure <= periode_fin,
+    )
+    vis = _visible_import_ids_select(user, role)
+    if vis is not None:
+        uq = uq.filter(ComptaNumeroInconnu.import_id.in_(vis))
+    elif target_user is not None:
+        uq = uq.filter(ComptaNumeroInconnu.import_id.in_(
+            select(ComptaImport.id).where(or_(
+                ComptaImport.gestionnaire_id == target_user.id,
+                ComptaImport.created_by == target_user.id,
+            ))
+        ))
+    else:
+        uq = uq.filter(ComptaNumeroInconnu.import_id.in_(
+            select(ComptaImport.id).where(ComptaImport.created_by == user.id)
+        ))
+    uq.delete(synchronize_session=False)
+    return int(remplacees)
+
+
+@router.post("/import/confirmer")
+async def confirmer_import(
+    file: UploadFile = File(...),
+    mode: str = Form("ajouter"),
+    gestionnaire_id: Optional[int] = Form(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Enregistre l'import : lignes UV, quarantaine, compteurs."""
+    role = _require_scope(current_user)
+    mode_norm = (mode or "ajouter").strip().lower()
+    if mode_norm not in ("ajouter", "remplacer"):
+        raise HTTPException(status_code=400, detail="mode doit être 'ajouter' ou 'remplacer'")
+
+    target_user = None
+    if gestionnaire_id is not None:
+        if role not in FULL_ACCESS_ROLES:
+            raise HTTPException(
+                status_code=403,
+                detail="Seul l'administrateur peut choisir le gestionnaire de l'import",
+            )
+        target_user = db.query(User).filter(User.id == gestionnaire_id).first()
+        if target_user is None:
+            raise HTTPException(status_code=404, detail="Gestionnaire introuvable")
+
+    contents = await file.read()
+    if not contents:
+        raise HTTPException(status_code=400, detail="Fichier vide")
+    digest = hashlib.sha256(contents).hexdigest()
+
+    if mode_norm != "remplacer":
+        existant = (
+            db.query(ComptaImport)
+            .filter(ComptaImport.hash == digest, ComptaImport.statut != "ERREUR")
+            .order_by(ComptaImport.id.desc())
+            .first()
+        )
+        if existant is not None:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": "Ce fichier a déjà été importé. Utilisez le mode « remplacer » pour le réimporter.",
+                    "import_id": existant.id,
+                    "date_import": _iso(existant.date_import),
+                },
+            )
+
+    parsed, erreurs, nb_lignes, _mapping = _parser_lignes(contents, db, current_user, role)
+    nb_hors_perimetre = sum(
+        1 for r in parsed if r["erreur"] is None and r["hors_perimetre"]
+    )
+    if nb_hors_perimetre:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                f"{nb_hors_perimetre} ligne(s) du fichier concernent des PDV hors de "
+                "votre périmètre. Import annulé."
+            ),
+        )
+
+    valid_rows = [
+        r for r in parsed if r["erreur"] is None and not r["hors_perimetre"]
+    ]
+    if not valid_rows:
+        raise HTTPException(status_code=400, detail="Aucune ligne exploitable dans le fichier.")
+
+    dates = [r["date_heure"] for r in valid_rows]
+    periode_debut = min(dates)
+    periode_fin = max(dates)
+
+    if target_user is not None:
+        import_gestionnaire_id = target_user.id
+    elif role == "gestionnaire":
+        import_gestionnaire_id = current_user.id
+    else:
+        import_gestionnaire_id = None
+
+    fichier_nom = (file.filename or "releve.xlsx")[:255]
+    try:
+        nb_remplacees = 0
+        if mode_norm == "remplacer":
+            nb_remplacees = _supprimer_periode(
+                db, current_user, role, target_user, valid_rows,
+                periode_debut, periode_fin,
+            )
+
+        existing_keys = _existing_keys(db, periode_debut, periode_fin, current_user, role)
+
+        imp = ComptaImport(
+            gestionnaire_id=import_gestionnaire_id,
+            fichier_nom=fichier_nom,
+            hash=digest,
+            date_import=datetime.utcnow(),
+            periode_debut=periode_debut,
+            periode_fin=periode_fin,
+            nb_lignes=nb_lignes,
+            nb_doublons=0,
+            nb_inconnus=0,
+            nb_remplacees=nb_remplacees,
+            statut="REMPLACE" if mode_norm == "remplacer" else "OK",
+            created_by=current_user.id,
+        )
+        db.add(imp)
+        db.flush()
+
+        seen = set()
+        nb_valides = 0
+        nb_doublons = 0
+        nb_inconnus = 0
+        nb_erreurs = 0
+
+        for r in parsed:
+            if r["erreur"] is not None:
+                nb_erreurs += 1
+                continue
+            if r["hors_perimetre"]:
+                continue
+            key = _cle(r["numero_pdv"], r["date_heure"], r["envoie"], r["retour"])
+            if key in existing_keys or key in seen:
+                nb_doublons += 1
+                continue
+            seen.add(key)
+            if r["inconnu"]:
+                db.add(ComptaNumeroInconnu(
+                    import_id=imp.id,
+                    numero=r["numero_pdv"],
+                    date_heure=r["date_heure"],
+                    envoie=r["envoie"],
+                    retour=r["retour"],
+                    statut="A_RATTACHER",
+                ))
+                nb_inconnus += 1
+            else:
+                db.add(ComptaLigneUV(
+                    import_id=imp.id,
+                    pdv_id=r["pdv_id"],
+                    numero_pdv=r["numero_pdv"],
+                    date_heure=r["date_heure"],
+                    envoie=r["envoie"],
+                    retour=r["retour"],
+                    solde_uv=r["solde_uv"],
+                ))
+                nb_valides += 1
+
+        imp.nb_lignes = nb_lignes
+        imp.nb_doublons = nb_doublons
+        imp.nb_inconnus = nb_inconnus
+        imp.nb_remplacees = nb_remplacees
+        db.commit()
+        db.refresh(imp)
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Erreur lors de l'import : {exc}")
+
+    erreurs_out = erreurs[:MAX_ERREURS_RENVOYEES]
+    if len(erreurs) > MAX_ERREURS_RENVOYEES:
+        erreurs_out.append(
+            f"… {len(erreurs) - MAX_ERREURS_RENVOYEES} autre(s) erreur(s) non affichée(s)"
+        )
+    return {
+        "import_id": imp.id,
+        "fichier": imp.fichier_nom,
+        "hash": digest,
+        "mode": mode_norm,
+        "nb_lignes": nb_lignes,
+        "nb_valides": nb_valides,
+        "nb_inserees": nb_valides,
+        "nb_doublons": nb_doublons,
+        "nb_inconnus": nb_inconnus,
+        "nb_remplacees": nb_remplacees,
+        "nb_erreurs": nb_erreurs,
+        "nb_hors_perimetre": nb_hors_perimetre,
+        "periode_debut": _iso(periode_debut),
+        "periode_fin": _iso(periode_fin),
+        "statut": imp.statut,
+        "gestionnaire_id": imp.gestionnaire_id,
+        "erreurs": erreurs_out,
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Historique des imports
+# ─────────────────────────────────────────────────────────────────────────────
+
+@router.get("/imports")
+def lister_imports(
+    limit: int = Query(200, ge=1, le=500),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    role = _require_scope(current_user)
+    base = _apply_import_scope(db.query(ComptaImport), current_user, role)
+    total = base.count()
+
+    agg_rows = (
+        base.with_entities(
+            func.coalesce(ComptaImport.gestionnaire_id, ComptaImport.created_by).label("gid"),
+            func.max(ComptaImport.date_import).label("derniere"),
+        )
+        .group_by(func.coalesce(ComptaImport.gestionnaire_id, ComptaImport.created_by))
+        .all()
+    )
+
+    rows = (
+        base.order_by(ComptaImport.date_import.desc(), ComptaImport.id.desc())
+        .limit(limit)
+        .all()
+    )
+
+    user_ids = set()
+    for imp in rows:
+        if imp.gestionnaire_id is not None:
+            user_ids.add(imp.gestionnaire_id)
+        if imp.created_by is not None:
+            user_ids.add(imp.created_by)
+    for gid, _derniere in agg_rows:
+        if gid is not None:
+            user_ids.add(gid)
+    users = {}
+    if user_ids:
+        users = {
+            u.id: u for u in db.query(User).filter(User.id.in_(sorted(user_ids))).all()
+        }
+
+    items = []
+    for imp in rows:
+        gu = users.get(imp.gestionnaire_id or imp.created_by)
+        cu = users.get(imp.created_by)
+        items.append({
+            "id": imp.id,
+            "fichier_nom": imp.fichier_nom,
+            "hash": imp.hash,
+            "date_import": _iso(imp.date_import),
+            "periode_debut": _iso(imp.periode_debut),
+            "periode_fin": _iso(imp.periode_fin),
+            "nb_lignes": int(imp.nb_lignes or 0),
+            "nb_doublons": int(imp.nb_doublons or 0),
+            "nb_inconnus": int(imp.nb_inconnus or 0),
+            "nb_remplacees": int(imp.nb_remplacees or 0),
+            "statut": imp.statut,
+            "gestionnaire_id": imp.gestionnaire_id,
+            "gestionnaire_nom": _display_user(gu),
+            "created_by": imp.created_by,
+            "created_by_nom": _display_user(cu),
+        })
+
+    derniere_par_gestionnaire = {}
+    par_gestionnaire = []
+    for gid, derniere in agg_rows:
+        if derniere is None:
+            continue
+        cle = str(gid) if gid is not None else "0"
+        derniere_par_gestionnaire[cle] = _iso(derniere)
+        u = users.get(gid)
+        par_gestionnaire.append({
+            "gestionnaire_id": gid,
+            "gestionnaire_nom": _display_user(u) if u else None,
+            "derniere_date_import": _iso(derniere),
+        })
+    par_gestionnaire.sort(
+        key=lambda x: (x["derniere_date_import"] or ""), reverse=True,
+    )
+
+    return {
+        "count": total,
+        "items": items,
+        "derniere_date_import": derniere_par_gestionnaire,
+        "derniere_date_import_par_gestionnaire": par_gestionnaire,
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Lignes UV / dernière transaction
+# ─────────────────────────────────────────────────────────────────────────────
+
+@router.get("/lignes")
+def lister_lignes(
+    gestionnaire: Optional[str] = Query(None),
+    superviseur: Optional[str] = Query(None),
+    pdv: Optional[str] = Query(None),
+    q: Optional[str] = Query(None),
+    sens: Optional[str] = Query(None),
+    depuis: Optional[str] = Query(None),
+    jusqu_a: Optional[str] = Query(None),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    role = _require_scope(current_user)
+    query = (
+        db.query(ComptaLigneUV, PDV)
+        .join(PDV, PDV.id == ComptaLigneUV.pdv_id)
+    )
+    query = _apply_pdv_scope(query, current_user, role)
+
+    if gestionnaire and gestionnaire.strip():
+        query = query.filter(PDV.gestionnaire.ilike(f"%{gestionnaire.strip()}%"))
+    if superviseur and superviseur.strip():
+        query = query.filter(PDV.superviseur.ilike(f"%{superviseur.strip()}%"))
+    if pdv and pdv.strip():
+        p = pdv.strip()
+        if p.isdigit():
+            query = query.filter(or_(PDV.id == int(p), PDV.numero_pdv == p))
+        else:
+            query = query.filter(or_(
+                PDV.numero_pdv.ilike(f"%{p}%"),
+                PDV.nom.ilike(f"%{p}%"),
+            ))
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        query = query.filter(or_(
+            ComptaLigneUV.numero_pdv.ilike(like),
+            PDV.numero_pdv.ilike(like),
+            PDV.nom.ilike(like),
+        ))
+    if sens and sens.strip():
+        s = sens.strip().upper()
+        if s == "ENVOIE":
+            query = query.filter(ComptaLigneUV.envoie > 0)
+        elif s == "RETOUR":
+            query = query.filter(ComptaLigneUV.retour > 0)
+        else:
+            raise HTTPException(status_code=400, detail="sens doit être ENVOIE ou RETOUR")
+
+    dt_from = _parse_query_date(depuis, end=False)
+    dt_to = _parse_query_date(jusqu_a, end=True)
+    if dt_from is not None:
+        query = query.filter(ComptaLigneUV.date_heure >= dt_from)
+    if dt_to is not None:
+        query = query.filter(ComptaLigneUV.date_heure <= dt_to)
+
+    count = query.count()
+    rows = (
+        query.order_by(ComptaLigneUV.date_heure.desc(), ComptaLigneUV.id.desc())
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )
+    items = [_item_ligne(ligne, pdv_obj) for ligne, pdv_obj in rows]
+    return {"count": count, "items": items}
+
+
+@router.get("/derniere-transaction")
+def derniere_transaction(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    role = _require_scope(current_user)
+    query = (
+        db.query(ComptaLigneUV, PDV)
+        .join(PDV, PDV.id == ComptaLigneUV.pdv_id)
+    )
+    query = _apply_pdv_scope(query, current_user, role)
+    row = (
+        query.order_by(ComptaLigneUV.date_heure.desc(), ComptaLigneUV.id.desc())
+        .first()
+    )
+    if row is None:
+        return None
+    ligne, pdv_obj = row
+    return {
+        "date_heure": _iso(ligne.date_heure),
+        "numero_pdv": ligne.numero_pdv or pdv_obj.numero_pdv,
+        "pdv_nom": pdv_obj.nom,
+        "envoie": int(ligne.envoie or 0),
+        "retour": int(ligne.retour or 0),
+        "import_id": ligne.import_id,
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Soldes par PDV / mouvements
+# ─────────────────────────────────────────────────────────────────────────────
+
+@router.get("/soldes")
+def soldes(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    role = _require_scope(current_user)
+    agg = (
+        db.query(
+            ComptaLigneUV.pdv_id.label("pdv_id"),
+            func.coalesce(func.sum(ComptaLigneUV.envoie), 0).label("total_envoie"),
+            func.coalesce(func.sum(ComptaLigneUV.retour), 0).label("total_retour"),
+            func.count(ComptaLigneUV.id).label("nb_lignes"),
+            func.max(ComptaLigneUV.date_heure).label("derniere_date_heure"),
+        )
+        .group_by(ComptaLigneUV.pdv_id)
+        .subquery()
+    )
+
+    query = (
+        db.query(
+            PDV,
+            agg.c.total_envoie,
+            agg.c.total_retour,
+            agg.c.nb_lignes,
+            agg.c.derniere_date_heure,
+        )
+        .outerjoin(agg, agg.c.pdv_id == PDV.id)
+    )
+    query = _apply_pdv_scope(query, current_user, role)
+    rows = query.all()
+
+    now = datetime.utcnow()
+    items = []
+    for row in rows:
+        pdv_obj = row[0]
+        total_envoie = int(row[1] or 0)
+        total_retour = int(row[2] or 0)
+        nb_lignes = int(row[3] or 0)
+        derniere = _naive(row[4]) if row[4] is not None else None
+        solde_uv = total_envoie - total_retour
+        if solde_uv > 0:
+            couleur = "ROUGE"
+        elif solde_uv < 0:
+            couleur = "VERT"
+        else:
+            couleur = "GRIS"
+        jours_creance = None
+        if solde_uv > 0 and derniere is not None:
+            jours_creance = max(0, (now - derniere).days)
+        items.append({
+            "pdv_id": pdv_obj.id,
+            "numero_pdv": pdv_obj.numero_pdv,
+            "pdv_nom": pdv_obj.nom,
+            "zone": pdv_obj.zone,
+            "quartier": pdv_obj.quartier,
+            "superviseur": pdv_obj.superviseur,
+            "gestionnaire": pdv_obj.gestionnaire,
+            "total_envoie": total_envoie,
+            "total_retour": total_retour,
+            "solde_uv": solde_uv,
+            "nb_lignes": nb_lignes,
+            "derniere_date_heure": _iso(derniere) if derniere is not None else None,
+            "couleur": couleur,
+            "jours_creance": jours_creance,
+        })
+
+    items.sort(key=lambda it: (-it["solde_uv"], it["numero_pdv"] or ""))
+    return {"count": len(items), "items": items}
+
+
+@router.get("/pdv/{pdv_id}/mouvements")
+def mouvements_pdv(
+    pdv_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    role = _require_scope(current_user)
+    pdv_obj = db.query(PDV).filter(PDV.id == pdv_id).first()
+    if pdv_obj is None:
+        raise HTTPException(status_code=404, detail="PDV introuvable")
+    if not _pdv_in_scope(pdv_obj, current_user, role):
+        raise HTTPException(status_code=403, detail="PDV hors de votre périmètre")
+
+    base = db.query(ComptaLigneUV).filter(ComptaLigneUV.pdv_id == pdv_obj.id)
+    count = base.count()
+    totals = (
+        db.query(
+            func.coalesce(func.sum(ComptaLigneUV.envoie), 0),
+            func.coalesce(func.sum(ComptaLigneUV.retour), 0),
+            func.max(ComptaLigneUV.date_heure),
+        )
+        .filter(ComptaLigneUV.pdv_id == pdv_obj.id)
+        .first()
+    )
+    total_envoie = int(totals[0] or 0) if totals else 0
+    total_retour = int(totals[1] or 0) if totals else 0
+    derniere = _naive(totals[2]) if totals and totals[2] is not None else None
+
+    lignes = (
+        base.order_by(ComptaLigneUV.date_heure.desc(), ComptaLigneUV.id.desc())
+        .limit(500)
+        .all()
+    )
+    items = [_item_ligne(ligne, pdv_obj) for ligne in lignes]
+
+    return {
+        "pdv_id": pdv_obj.id,
+        "numero_pdv": pdv_obj.numero_pdv,
+        "pdv_nom": pdv_obj.nom,
+        "zone": pdv_obj.zone,
+        "quartier": pdv_obj.quartier,
+        "superviseur": pdv_obj.superviseur,
+        "gestionnaire": pdv_obj.gestionnaire,
+        "count": count,
+        "items": items,
+        "total_envoie": total_envoie,
+        "total_retour": total_retour,
+        "solde_uv": total_envoie - total_retour,
+        "derniere_date_heure": _iso(derniere) if derniere is not None else None,
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Numéros inconnus (quarantaine) + rattachement
+# ─────────────────────────────────────────────────────────────────────────────
+
+class RattacherInconnuBody(BaseModel):
+    pdv_id: int
+
+
+@router.get("/numeros-inconnus")
+def numeros_inconnus(
+    statut: Optional[str] = Query(None),
+    q: Optional[str] = Query(None),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(500, ge=1, le=1000),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    role = _require_scope(current_user)
+    query = (
+        db.query(ComptaNumeroInconnu, PDV, ComptaImport)
+        .outerjoin(PDV, PDV.id == ComptaNumeroInconnu.pdv_rattache_id)
+        .join(ComptaImport, ComptaImport.id == ComptaNumeroInconnu.import_id)
+    )
+    vis = _visible_import_ids_select(current_user, role)
+    if vis is not None:
+        query = query.filter(ComptaNumeroInconnu.import_id.in_(vis))
+    if statut and statut.strip():
+        query = query.filter(ComptaNumeroInconnu.statut == statut.strip().upper())
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        query = query.filter(or_(
+            ComptaNumeroInconnu.numero.ilike(like),
+            PDV.numero_pdv.ilike(like),
+            PDV.nom.ilike(like),
+        ))
+
+    count = query.count()
+    rows = (
+        query.order_by(ComptaNumeroInconnu.date_heure.desc(), ComptaNumeroInconnu.id.desc())
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )
+    items = []
+    for inconnu, pdv_rattache, imp in rows:
+        envoie = int(inconnu.envoie or 0)
+        retour = int(inconnu.retour or 0)
+        items.append({
+            "id": inconnu.id,
+            "import_id": inconnu.import_id,
+            "numero": inconnu.numero,
+            "date_heure": _iso(inconnu.date_heure),
+            "envoie": envoie,
+            "retour": retour,
+            "solde_uv": envoie - retour,
+            "statut": inconnu.statut,
+            "pdv_rattache_id": inconnu.pdv_rattache_id,
+            "pdv_rattache_numero": pdv_rattache.numero_pdv if pdv_rattache else None,
+            "pdv_rattache_nom": pdv_rattache.nom if pdv_rattache else None,
+            "created_at": _iso(inconnu.created_at),
+            "fichier_nom": imp.fichier_nom if imp else None,
+            "gestionnaire_id": imp.gestionnaire_id if imp else None,
+        })
+    return {"count": count, "items": items}
+
+
+@router.post("/numeros-inconnus/{inconnu_id}/rattacher")
+def rattacher_numero(
+    inconnu_id: int,
+    body: RattacherInconnuBody,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Rattache un numéro inconnu (et ses lignes sœurs) à un PDV existant."""
+    role = _require_scope(current_user)
+    inconnu = (
+        db.query(ComptaNumeroInconnu)
+        .filter(ComptaNumeroInconnu.id == inconnu_id)
+        .first()
+    )
+    if inconnu is None:
+        raise HTTPException(status_code=404, detail="Numéro inconnu introuvable")
+
+    vis = _visible_import_ids_select(current_user, role)
+    if vis is not None:
+        visible = (
+            db.query(ComptaImport.id)
+            .filter(ComptaImport.id == inconnu.import_id, ComptaImport.id.in_(vis))
+            .first()
+        )
+        if visible is None:
+            raise HTTPException(status_code=403, detail="Numéro inconnu hors de votre périmètre")
+
+    pdv_obj = db.query(PDV).filter(PDV.id == body.pdv_id).first()
+    if pdv_obj is None:
+        raise HTTPException(status_code=404, detail="PDV introuvable")
+    if not _pdv_in_scope(pdv_obj, current_user, role):
+        raise HTTPException(status_code=403, detail="PDV hors de votre périmètre")
+    if inconnu.statut == "RATTACHE":
+        raise HTTPException(status_code=409, detail="Ce numéro est déjà rattaché")
+
+    # Toutes les lignes en quarantaine du même numéro (visibles) suivent.
+    query = db.query(ComptaNumeroInconnu).filter(
+        ComptaNumeroInconnu.numero == inconnu.numero,
+        ComptaNumeroInconnu.statut == "A_RATTACHER",
+    )
+    if vis is not None:
+        query = query.filter(ComptaNumeroInconnu.import_id.in_(vis))
+    rows = query.all()
+    if inconnu.id not in {r.id for r in rows}:
+        rows.append(inconnu)
+
+    nb_lignes_creees = 0
+    try:
+        for r in rows:
+            if r.date_heure is None:
+                continue
+            deja = (
+                db.query(ComptaLigneUV.id)
+                .filter(
+                    ComptaLigneUV.pdv_id == pdv_obj.id,
+                    ComptaLigneUV.date_heure == r.date_heure,
+                    ComptaLigneUV.envoie == int(r.envoie or 0),
+                    ComptaLigneUV.retour == int(r.retour or 0),
+                )
+                .first()
+            )
+            if deja is None:
+                envoie = int(r.envoie or 0)
+                retour = int(r.retour or 0)
+                db.add(ComptaLigneUV(
+                    import_id=r.import_id,
+                    pdv_id=pdv_obj.id,
+                    numero_pdv=pdv_obj.numero_pdv,
+                    date_heure=r.date_heure,
+                    envoie=envoie,
+                    retour=retour,
+                    solde_uv=envoie - retour,
+                ))
+                nb_lignes_creees += 1
+            r.statut = "RATTACHE"
+            r.pdv_rattache_id = pdv_obj.id
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Rattachement impossible : {exc}")
+
+    return {
+        "success": True,
+        "id": inconnu.id,
+        "numero": inconnu.numero,
+        "pdv_id": pdv_obj.id,
+        "pdv_numero": pdv_obj.numero_pdv,
+        "pdv_nom": pdv_obj.nom,
+        "statut": "RATTACHE",
+        "nb_numeros_rattaches": len(rows),
+        "nb_lignes_rattachees": nb_lignes_creees,
+    }
