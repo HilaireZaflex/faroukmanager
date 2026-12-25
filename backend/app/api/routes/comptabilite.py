@@ -3263,3 +3263,710 @@ def rouvrir_journee(
     return _journee_item(
         journee, target.id, nom_effectif, date_op, totaux,
     )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Lot 4 — Tableau de bord, rapports, journal d'audit, imports en retard
+# ─────────────────────────────────────────────────────────────────────────────
+
+RAPPORT_GESTIONNAIRE_ROLES = {"admin", "manager", "rc"}
+AUDIT_TABLE_LABELS = {
+    "compta_especes": "Opérations espèces",
+    "compta_journees": "Journées superviseur",
+}
+
+
+def _groupe_nom(value):
+    """Retourne (clé normalisée, libellé affiché) pour un regroupement."""
+    raw = str(value or "").strip()
+    return (_norm_name(raw) or "__non_affecte__", raw or "Non affecté")
+
+
+def _day_bounds_utc(day=None):
+    """Bornes [début, fin) de la journée UTC (Mali = UTC+0)."""
+    today = day or datetime.utcnow().date()
+    start = datetime(today.year, today.month, today.day)
+    return start, start + timedelta(days=1)
+
+
+def _apply_journee_scope(query, db: Session, user: User, role: str):
+    """Restreint une requête sur ComptaJournee au périmètre de l'appelant."""
+    if role == "superviseur":
+        conds = [ComptaJournee.superviseur_id == user.id]
+        nom = _user_full_name(user)
+        if _norm_name(nom):
+            conds.append(_name_eq(ComptaJournee.superviseur_nom, nom))
+        return query.filter(or_(*conds))
+    if role == "gestionnaire":
+        nom = _user_full_name(user)
+        conds = [ComptaJournee.gestionnaire_id == user.id]
+        rows = (
+            db.query(PDV.superviseur)
+            .filter(
+                _name_eq(PDV.gestionnaire, nom),
+                PDV.superviseur.isnot(None),
+            )
+            .distinct()
+            .all()
+        )
+        for (sup_nom,) in rows:
+            if _norm_name(sup_nom):
+                conds.append(_name_eq(ComptaJournee.superviseur_nom, sup_nom))
+        return query.filter(or_(*conds))
+    return query
+
+
+def _gestionnaires_actifs_perimetre(db: Session, user: User, role: str) -> list:
+    """Gestionnaires actifs entrant dans le périmètre de l'appelant."""
+    actifs = [
+        u for u in db.query(User).filter(User.is_active.is_(True)).all()
+        if _role(u) == "gestionnaire"
+    ]
+    if role in FULL_ACCESS_ROLES:
+        return actifs
+    if role == "gestionnaire":
+        return [u for u in actifs if u.id == user.id]
+    if role == "superviseur":
+        rows = (
+            db.query(PDV.gestionnaire)
+            .filter(
+                _name_eq(PDV.superviseur, _user_full_name(user)),
+                PDV.gestionnaire.isnot(None),
+            )
+            .distinct()
+            .all()
+        )
+        variants = set()
+        for (nom,) in rows:
+            variants.update(_name_variants(nom))
+        return [
+            u for u in actifs
+            if set(_name_variants(_user_full_name(u))) & variants
+        ]
+    return []
+
+
+def _imports_du_jour(db: Session, day=None) -> dict:
+    """{user_id: dernière date d'import} pour les imports du jour (UTC)."""
+    start, end = _day_bounds_utc(day)
+    gid = func.coalesce(ComptaImport.gestionnaire_id, ComptaImport.created_by)
+    rows = (
+        db.query(gid.label("gid"), func.max(ComptaImport.date_import))
+        .filter(
+            ComptaImport.date_import >= start,
+            ComptaImport.date_import < end,
+            or_(
+                ComptaImport.statut.is_(None),
+                ComptaImport.statut != "ERREUR",
+            ),
+        )
+        .group_by(gid)
+        .all()
+    )
+    return {int(user_id): dt for user_id, dt in rows if user_id is not None}
+
+
+def _dernieres_dates_import(db: Session) -> dict:
+    """{user_id: dernière date d'import connue} (hors imports en erreur)."""
+    gid = func.coalesce(ComptaImport.gestionnaire_id, ComptaImport.created_by)
+    rows = (
+        db.query(gid.label("gid"), func.max(ComptaImport.date_import))
+        .filter(or_(
+            ComptaImport.statut.is_(None),
+            ComptaImport.statut != "ERREUR",
+        ))
+        .group_by(gid)
+        .all()
+    )
+    return {int(user_id): dt for user_id, dt in rows if user_id is not None}
+
+
+@router.get("/dashboard")
+def dashboard(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Indicateurs consolidés du module Comptabilité (périmètre appelant)."""
+    role = _require_scope(current_user)
+    now = datetime.utcnow()
+
+    # ── PDV du périmètre ────────────────────────────────────────────────────
+    pdv_query = db.query(
+        PDV.id, PDV.numero_pdv, PDV.nom, PDV.superviseur, PDV.gestionnaire,
+    )
+    pdv_query = _apply_pdv_scope(pdv_query, current_user, role)
+    pdv_rows = pdv_query.all()
+    nb_pdv = len(pdv_rows)
+    pdv_meta = {row[0]: row for row in pdv_rows}
+
+    # ── Totaux UV (lignes) ──────────────────────────────────────────────────
+    uv_query = (
+        db.query(
+            func.coalesce(func.sum(ComptaLigneUV.envoie), 0),
+            func.coalesce(func.sum(ComptaLigneUV.retour), 0),
+        )
+        .join(PDV, PDV.id == ComptaLigneUV.pdv_id)
+    )
+    uv_query = _apply_pdv_scope(uv_query, current_user, role)
+    uv_totaux = uv_query.first() or (0, 0)
+    total_envoie = int(uv_totaux[0] or 0)
+    total_retour = int(uv_totaux[1] or 0)
+    solde_uv_total = total_envoie - total_retour
+
+    # ── Créances / avoirs par PDV ───────────────────────────────────────────
+    solde_query = (
+        db.query(
+            ComptaLigneUV.pdv_id,
+            func.coalesce(func.sum(ComptaLigneUV.envoie), 0).label("envoie"),
+            func.coalesce(func.sum(ComptaLigneUV.retour), 0).label("retour"),
+            func.max(ComptaLigneUV.date_heure).label("derniere"),
+        )
+        .join(PDV, PDV.id == ComptaLigneUV.pdv_id)
+    )
+    solde_query = _apply_pdv_scope(solde_query, current_user, role)
+    solde_rows = solde_query.group_by(ComptaLigneUV.pdv_id).all()
+
+    nb_creances = 0
+    nb_avoirs = 0
+    montant_creances = 0
+    montant_avoirs = 0
+    creances = []
+    for pdv_id, envoie, retour, derniere in solde_rows:
+        solde = int(envoie or 0) - int(retour or 0)
+        if solde > 0:
+            nb_creances += 1
+            montant_creances += solde
+            meta = pdv_meta.get(pdv_id)
+            if meta is None:
+                continue
+            derniere_dt = _naive(derniere) if derniere is not None else None
+            jours = (
+                max(0, (now - derniere_dt).days)
+                if derniere_dt is not None else None
+            )
+            creances.append({
+                "pdv_id": pdv_id,
+                "numero_pdv": meta[1],
+                "pdv_nom": meta[2],
+                "superviseur": meta[3],
+                "gestionnaire": meta[4],
+                "solde_uv": solde,
+                "jours_creance": jours,
+            })
+        elif solde < 0:
+            nb_avoirs += 1
+            montant_avoirs += abs(solde)
+
+    creances.sort(key=lambda it: (-it["solde_uv"], it["numero_pdv"] or ""))
+    top_creances = creances[:10]
+
+    # ── Espèces (hors ANNULEE) ──────────────────────────────────────────────
+    esp_query = (
+        db.query(
+            func.coalesce(func.sum(case(
+                (ComptaEspece.type == "RENTREE", ComptaEspece.montant), else_=0,
+            )), 0),
+            func.coalesce(func.sum(case(
+                (ComptaEspece.type == "SORTIE", ComptaEspece.montant), else_=0,
+            )), 0),
+        )
+        .join(PDV, PDV.id == ComptaEspece.pdv_id)
+        .filter(or_(
+            ComptaEspece.statut.is_(None),
+            ComptaEspece.statut != "ANNULEE",
+        ))
+    )
+    esp_query = _apply_pdv_scope(esp_query, current_user, role)
+    esp_totaux = esp_query.first() or (0, 0)
+    total_rentrees = int(esp_totaux[0] or 0)
+    total_sorties = int(esp_totaux[1] or 0)
+    solde_especes_total = total_rentrees - total_sorties
+
+    # ── Regroupements espèces par superviseur / gestionnaire ────────────────
+    par_sup_map = {}
+    par_gest_map = {}
+    for pdv_id, sup_raw, gest_raw in pdv_rows:
+        sup_key, sup_display = _groupe_nom(sup_raw)
+        gest_key, gest_display = _groupe_nom(gest_raw)
+        if sup_key not in par_sup_map:
+            par_sup_map[sup_key] = {
+                "superviseur": sup_display,
+                "rentrees": 0,
+                "sorties": 0,
+                "nb_operations": 0,
+            }
+        if gest_key not in par_gest_map:
+            par_gest_map[gest_key] = {
+                "gestionnaire": gest_display,
+                "rentrees": 0,
+                "sorties": 0,
+                "nb_pdv": 0,
+            }
+        par_gest_map[gest_key]["nb_pdv"] += 1
+
+    group_query = (
+        db.query(
+            PDV.superviseur,
+            PDV.gestionnaire,
+            func.count(ComptaEspece.id),
+            func.coalesce(func.sum(case(
+                (ComptaEspece.type == "RENTREE", ComptaEspece.montant), else_=0,
+            )), 0),
+            func.coalesce(func.sum(case(
+                (ComptaEspece.type == "SORTIE", ComptaEspece.montant), else_=0,
+            )), 0),
+        )
+        .join(PDV, PDV.id == ComptaEspece.pdv_id)
+        .filter(or_(
+            ComptaEspece.statut.is_(None),
+            ComptaEspece.statut != "ANNULEE",
+        ))
+    )
+    group_query = _apply_pdv_scope(group_query, current_user, role)
+    for sup_raw, gest_raw, nb_ops, rentrees, sorties in group_query.group_by(
+        PDV.superviseur, PDV.gestionnaire,
+    ).all():
+        sup_key, sup_display = _groupe_nom(sup_raw)
+        gest_key, gest_display = _groupe_nom(gest_raw)
+        sup_item = par_sup_map.setdefault(sup_key, {
+            "superviseur": sup_display,
+            "rentrees": 0,
+            "sorties": 0,
+            "nb_operations": 0,
+        })
+        sup_item["rentrees"] += int(rentrees or 0)
+        sup_item["sorties"] += int(sorties or 0)
+        sup_item["nb_operations"] += int(nb_ops or 0)
+        gest_item = par_gest_map.setdefault(gest_key, {
+            "gestionnaire": gest_display,
+            "rentrees": 0,
+            "sorties": 0,
+            "nb_pdv": 0,
+        })
+        gest_item["rentrees"] += int(rentrees or 0)
+        gest_item["sorties"] += int(sorties or 0)
+
+    par_superviseur = sorted(
+        par_sup_map.values(), key=lambda x: _norm_name(x["superviseur"]),
+    )
+    if role in RAPPORT_GESTIONNAIRE_ROLES:
+        par_gestionnaire = sorted(
+            par_gest_map.values(), key=lambda x: _norm_name(x["gestionnaire"]),
+        )
+    else:
+        par_gestionnaire = []
+
+    # ── Validations en attente ──────────────────────────────────────────────
+    journee_query = db.query(func.count(ComptaJournee.id)).filter(
+        ComptaJournee.statut == "EN_ATTENTE",
+    )
+    journee_query = _apply_journee_scope(
+        journee_query, db, current_user, role,
+    )
+    validations_en_attente = int(journee_query.scalar() or 0)
+
+    # ── Imports du jour / en retard ─────────────────────────────────────────
+    gestionnaires = _gestionnaires_actifs_perimetre(db, current_user, role)
+    imports_jour = _imports_du_jour(db)
+    imports_aujourdhui = sum(1 for u in gestionnaires if u.id in imports_jour)
+    imports_en_retard = sum(1 for u in gestionnaires if u.id not in imports_jour)
+
+    # ── Dernière transaction ────────────────────────────────────────────────
+    last_query = (
+        db.query(ComptaLigneUV, PDV)
+        .join(PDV, PDV.id == ComptaLigneUV.pdv_id)
+    )
+    last_query = _apply_pdv_scope(last_query, current_user, role)
+    last_row = (
+        last_query
+        .order_by(ComptaLigneUV.date_heure.desc(), ComptaLigneUV.id.desc())
+        .first()
+    )
+    derniere_transaction = None
+    if last_row is not None:
+        ligne, pdv_obj = last_row
+        derniere_transaction = {
+            "date_heure": _iso(ligne.date_heure),
+            "numero_pdv": ligne.numero_pdv or pdv_obj.numero_pdv,
+        }
+
+    return {
+        "nb_pdv": nb_pdv,
+        "total_envoie": total_envoie,
+        "total_retour": total_retour,
+        "solde_uv_total": solde_uv_total,
+        "total_rentrees": total_rentrees,
+        "total_sorties": total_sorties,
+        "solde_especes_total": solde_especes_total,
+        "nb_creances": nb_creances,
+        "nb_avoirs": nb_avoirs,
+        "montant_creances": montant_creances,
+        "montant_avoirs": montant_avoirs,
+        "top_creances": top_creances,
+        "validations_en_attente": validations_en_attente,
+        "imports_aujourdhui": imports_aujourdhui,
+        "imports_en_retard": imports_en_retard,
+        "derniere_transaction": derniere_transaction,
+        "par_superviseur": par_superviseur,
+        "par_gestionnaire": par_gestionnaire,
+    }
+
+
+def _parse_rapport_periode(depuis, jusqu_a):
+    dt_from = (
+        _parse_query_date(depuis, end=False)
+        if depuis is not None and str(depuis).strip() else None
+    )
+    dt_to = (
+        _parse_query_date(jusqu_a, end=True)
+        if jusqu_a is not None and str(jusqu_a).strip() else None
+    )
+    return dt_from, dt_to
+
+
+def _rapport_groupes(
+    db: Session,
+    user: User,
+    role: str,
+    dt_from,
+    dt_to,
+    group_by: str,
+) -> list:
+    """Agrégat UV + espèces + journées, par superviseur ou par gestionnaire."""
+    pdv_query = db.query(PDV.id, PDV.superviseur, PDV.gestionnaire)
+    pdv_query = _apply_pdv_scope(pdv_query, user, role)
+    pdv_rows = pdv_query.all()
+
+    def nouveau_groupe(display):
+        return {
+            "display": display,
+            "autres": set(),
+            "nb_pdv": 0,
+            "total_envoie": 0,
+            "total_retour": 0,
+            "total_rentrees": 0,
+            "total_sorties": 0,
+            "nb_operations": 0,
+            "nb_journees_approuvees": 0,
+            "nb_journees_rejetees": 0,
+            "gestionnaire_keys": set(),
+        }
+
+    sup_groups = {}
+    gest_groups = {}
+    sup_variants = {}
+    gest_variants = {}
+
+    for _pdv_id, sup_raw, gest_raw in pdv_rows:
+        sup_key, sup_display = _groupe_nom(sup_raw)
+        gest_key, gest_display = _groupe_nom(gest_raw)
+        sg = sup_groups.get(sup_key)
+        if sg is None:
+            sg = nouveau_groupe(sup_display)
+            sup_groups[sup_key] = sg
+        sg["nb_pdv"] += 1
+        sg["autres"].add(gest_display)
+        sg["gestionnaire_keys"].add(gest_key)
+        gg = gest_groups.get(gest_key)
+        if gg is None:
+            gg = nouveau_groupe(gest_display)
+            gest_groups[gest_key] = gg
+        gg["nb_pdv"] += 1
+        gg["autres"].add(sup_display)
+        for v in _name_variants(sup_raw):
+            sup_variants[v] = sup_key
+        for v in _name_variants(gest_raw):
+            gest_variants[v] = gest_key
+
+    for key, group in sup_groups.items():
+        for v in _name_variants(group["display"]):
+            sup_variants[v] = key
+    for key, group in gest_groups.items():
+        for v in _name_variants(group["display"]):
+            gest_variants[v] = key
+
+    # ── UV ──────────────────────────────────────────────────────────────────
+    uv_query = (
+        db.query(
+            PDV.superviseur,
+            PDV.gestionnaire,
+            func.coalesce(func.sum(ComptaLigneUV.envoie), 0),
+            func.coalesce(func.sum(ComptaLigneUV.retour), 0),
+        )
+        .join(PDV, PDV.id == ComptaLigneUV.pdv_id)
+    )
+    if dt_from is not None:
+        uv_query = uv_query.filter(ComptaLigneUV.date_heure >= dt_from)
+    if dt_to is not None:
+        uv_query = uv_query.filter(ComptaLigneUV.date_heure <= dt_to)
+    uv_query = _apply_pdv_scope(uv_query, user, role)
+    for sup_raw, gest_raw, envoie, retour in uv_query.group_by(
+        PDV.superviseur, PDV.gestionnaire,
+    ).all():
+        sup_key, sup_display = _groupe_nom(sup_raw)
+        gest_key, gest_display = _groupe_nom(gest_raw)
+        sg = sup_groups.setdefault(
+            sup_key, nouveau_groupe(sup_display),
+        )
+        sg["total_envoie"] += int(envoie or 0)
+        sg["total_retour"] += int(retour or 0)
+        sg["gestionnaire_keys"].add(gest_key)
+        gg = gest_groups.setdefault(
+            gest_key, nouveau_groupe(gest_display),
+        )
+        gg["total_envoie"] += int(envoie or 0)
+        gg["total_retour"] += int(retour or 0)
+
+    # ── Espèces (hors ANNULEE) ──────────────────────────────────────────────
+    esp_query = (
+        db.query(
+            PDV.superviseur,
+            PDV.gestionnaire,
+            func.count(ComptaEspece.id),
+            func.coalesce(func.sum(case(
+                (ComptaEspece.type == "RENTREE", ComptaEspece.montant), else_=0,
+            )), 0),
+            func.coalesce(func.sum(case(
+                (ComptaEspece.type == "SORTIE", ComptaEspece.montant), else_=0,
+            )), 0),
+        )
+        .join(PDV, PDV.id == ComptaEspece.pdv_id)
+        .filter(or_(
+            ComptaEspece.statut.is_(None),
+            ComptaEspece.statut != "ANNULEE",
+        ))
+    )
+    if dt_from is not None:
+        esp_query = esp_query.filter(ComptaEspece.date >= dt_from.date())
+    if dt_to is not None:
+        esp_query = esp_query.filter(ComptaEspece.date <= dt_to.date())
+    esp_query = _apply_pdv_scope(esp_query, user, role)
+    for sup_raw, gest_raw, nb_ops, rentrees, sorties in esp_query.group_by(
+        PDV.superviseur, PDV.gestionnaire,
+    ).all():
+        sup_key, sup_display = _groupe_nom(sup_raw)
+        gest_key, gest_display = _groupe_nom(gest_raw)
+        sg = sup_groups.setdefault(
+            sup_key, nouveau_groupe(sup_display),
+        )
+        sg["nb_operations"] += int(nb_ops or 0)
+        sg["total_rentrees"] += int(rentrees or 0)
+        sg["total_sorties"] += int(sorties or 0)
+        gg = gest_groups.setdefault(
+            gest_key, nouveau_groupe(gest_display),
+        )
+        gg["nb_operations"] += int(nb_ops or 0)
+        gg["total_rentrees"] += int(rentrees or 0)
+        gg["total_sorties"] += int(sorties or 0)
+
+    # ── Journées superviseurs (approuvées / rejetées) ───────────────────────
+    jq = db.query(ComptaJournee)
+    if dt_from is not None:
+        jq = jq.filter(ComptaJournee.date >= dt_from.date())
+    if dt_to is not None:
+        jq = jq.filter(ComptaJournee.date <= dt_to.date())
+    jq = _apply_journee_scope(jq, db, user, role)
+    jrows = jq.all()
+
+    user_gest_key = {}
+    gest_user_ids = {
+        j.gestionnaire_id for j in jrows if j.gestionnaire_id is not None
+    }
+    if gest_user_ids:
+        for u in db.query(User).filter(User.id.in_(gest_user_ids)).all():
+            for v in _name_variants(_user_full_name(u)):
+                if v in gest_variants:
+                    user_gest_key[u.id] = gest_variants[v]
+                    break
+
+    for j in jrows:
+        statut = str(j.statut or "").upper()
+        if statut not in ("APPROUVEE", "APPROUVEE_ECART", "REJETEE"):
+            continue
+        sup_key = None
+        for v in _name_variants(j.superviseur_nom):
+            if v in sup_variants:
+                sup_key = sup_variants[v]
+                break
+        if sup_key is not None and sup_key in sup_groups:
+            if statut == "REJETEE":
+                sup_groups[sup_key]["nb_journees_rejetees"] += 1
+            else:
+                sup_groups[sup_key]["nb_journees_approuvees"] += 1
+
+        cibles = []
+        if j.gestionnaire_id is not None:
+            gk = user_gest_key.get(j.gestionnaire_id)
+            if gk is not None:
+                cibles = [gk]
+        if not cibles and sup_key is not None and sup_key in sup_groups:
+            cibles = list(sup_groups[sup_key]["gestionnaire_keys"])
+        for gk in cibles:
+            if gk not in gest_groups:
+                continue
+            if statut == "REJETEE":
+                gest_groups[gk]["nb_journees_rejetees"] += 1
+            else:
+                gest_groups[gk]["nb_journees_approuvees"] += 1
+
+    source = gest_groups if group_by == "gestionnaire" else sup_groups
+    items = []
+    for group in source.values():
+        autres = ", ".join(
+            sorted(x for x in group["autres"] if x)
+        ) or "—"
+        if group_by == "gestionnaire":
+            superviseur = autres
+            gestionnaire = group["display"]
+        else:
+            superviseur = group["display"]
+            gestionnaire = autres
+        total_envoie = int(group["total_envoie"])
+        total_retour = int(group["total_retour"])
+        total_rentrees = int(group["total_rentrees"])
+        total_sorties = int(group["total_sorties"])
+        items.append({
+            "superviseur": superviseur,
+            "gestionnaire": gestionnaire,
+            "nb_pdv": int(group["nb_pdv"]),
+            "total_envoie": total_envoie,
+            "total_retour": total_retour,
+            "solde_uv": total_envoie - total_retour,
+            "total_rentrees": total_rentrees,
+            "total_sorties": total_sorties,
+            "solde_especes": total_rentrees - total_sorties,
+            "nb_operations": int(group["nb_operations"]),
+            "nb_journees_approuvees": int(group["nb_journees_approuvees"]),
+            "nb_journees_rejetees": int(group["nb_journees_rejetees"]),
+        })
+    primaire = "gestionnaire" if group_by == "gestionnaire" else "superviseur"
+    secondaire = "superviseur" if group_by == "gestionnaire" else "gestionnaire"
+    items.sort(key=lambda it: (
+        _norm_name(it[primaire]), _norm_name(it[secondaire]),
+    ))
+    return items
+
+
+@router.get("/rapports/superviseurs")
+def rapport_superviseurs(
+    depuis: Optional[str] = Query(None),
+    jusqu_a: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    role = _require_scope(current_user)
+    dt_from, dt_to = _parse_rapport_periode(depuis, jusqu_a)
+    items = _rapport_groupes(
+        db, current_user, role, dt_from, dt_to, "superviseur",
+    )
+    return {"depuis": depuis, "jusqu_a": jusqu_a, "items": items}
+
+
+@router.get("/rapports/gestionnaires")
+def rapport_gestionnaires(
+    depuis: Optional[str] = Query(None),
+    jusqu_a: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    role = _require_scope(current_user)
+    if role not in RAPPORT_GESTIONNAIRE_ROLES:
+        raise HTTPException(
+            status_code=403,
+            detail="Rapport par gestionnaire réservé à l'admin, au manager et au RC",
+        )
+    dt_from, dt_to = _parse_rapport_periode(depuis, jusqu_a)
+    items = _rapport_groupes(
+        db, current_user, role, dt_from, dt_to, "gestionnaire",
+    )
+    return {"depuis": depuis, "jusqu_a": jusqu_a, "items": items}
+
+
+@router.get("/audit")
+def journal_audit(
+    table: Optional[str] = Query(None),
+    action: Optional[str] = Query(None),
+    depuis: Optional[str] = Query(None),
+    jusqu_a: Optional[str] = Query(None),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if _role(current_user) != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="Journal d'audit réservé à l'administrateur",
+        )
+    query = db.query(ComptaAudit, User).outerjoin(
+        User, User.id == ComptaAudit.auteur_id,
+    )
+    if table is not None and str(table).strip():
+        query = query.filter(
+            func.lower(ComptaAudit.table_nom) == str(table).strip().lower(),
+        )
+    if action is not None and str(action).strip():
+        query = query.filter(
+            ComptaAudit.action == str(action).strip().upper(),
+        )
+    dt_from = (
+        _parse_query_date(depuis, end=False)
+        if depuis is not None and str(depuis).strip() else None
+    )
+    dt_to = (
+        _parse_query_date(jusqu_a, end=True)
+        if jusqu_a is not None and str(jusqu_a).strip() else None
+    )
+    if dt_from is not None:
+        query = query.filter(ComptaAudit.created_at >= dt_from)
+    if dt_to is not None:
+        query = query.filter(ComptaAudit.created_at <= dt_to)
+
+    count = query.count()
+    rows = (
+        query.order_by(
+            ComptaAudit.created_at.desc(), ComptaAudit.id.desc(),
+        )
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )
+    items = [
+        {
+            "id": audit.id,
+            "table_nom": audit.table_nom,
+            "enregistrement_id": audit.enregistrement_id,
+            "action": audit.action,
+            "ancienne_valeur": audit.ancienne_valeur,
+            "nouvelle_valeur": audit.nouvelle_valeur,
+            "auteur_id": audit.auteur_id,
+            "auteur_nom": _display_user(auteur),
+            "created_at": _iso(audit.created_at),
+        }
+        for audit, auteur in rows
+    ]
+    return {"count": count, "items": items}
+
+
+@router.get("/imports/retard")
+def imports_en_retard(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Gestionnaires actifs n'ayant pas importé aujourd'hui (UTC)."""
+    role = _require_scope(current_user)
+    gestionnaires = _gestionnaires_actifs_perimetre(db, current_user, role)
+    imports_jour = _imports_du_jour(db)
+    dernieres = _dernieres_dates_import(db)
+    items = []
+    for u in gestionnaires:
+        if u.id in imports_jour:
+            continue
+        derniere = dernieres.get(u.id)
+        items.append({
+            "id": u.id,
+            "nom": _user_full_name(u) or u.nom,
+            "derniere_date_import": _iso(derniere) if derniere is not None else None,
+        })
+    items.sort(key=lambda it: _norm_name(it["nom"]))
+    return items

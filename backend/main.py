@@ -4,6 +4,7 @@ from fastapi.staticfiles import StaticFiles
 import os
 import asyncio
 import time
+from datetime import datetime, timedelta
 
 # Cache global en mémoire (survit aux requêtes, pas aux redémarrages)
 _APP_CACHE = {}
@@ -864,6 +865,137 @@ async def warmup_cache():
         db.close()
     except Exception as e:
         print(f"⚠️ Warmup échoué: {e}")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Lot 4 — Rappel comptable de 15 h (Mali = UTC+0)
+#
+# Une tâche de fond vérifie toutes les 5 minutes s'il est 15 h (UTC). Une seule
+# fois par jour (date mémorisée en mémoire), elle notifie chaque gestionnaire
+# actif qui n'a pas encore importé son relevé. L'idempotence est aussi assurée
+# en base par le template 'compta_rappel_import' des notifications du jour.
+# ─────────────────────────────────────────────────────────────────────────────
+
+_COMPTA_RAPPEL_DERNIERE_DATE = None
+_COMPTA_RAPPEL_TITRE = "⏰ Relevé comptable du jour non importé"
+_COMPTA_RAPPEL_MESSAGE = (
+    "Vous n'avez pas encore importé le relevé de vos PDV aujourd'hui. "
+    "Merci de le faire avant la fin de journée."
+)
+_COMPTA_RAPPEL_TEMPLATE = "compta_rappel_import"
+
+
+def _compta_rappel_gestionnaires_actifs(db):
+    from app.models.user import User
+
+    users = db.query(User).filter(User.is_active.is_(True)).all()
+    return [
+        u for u in users
+        if str(u.role or "").lower().replace("userrole.", "") == "gestionnaire"
+    ]
+
+
+def _compta_rappel_imports_du_jour(db, start, end) -> set:
+    from sqlalchemy import func, or_
+
+    from app.models.comptabilite import ComptaImport
+
+    gid = func.coalesce(ComptaImport.gestionnaire_id, ComptaImport.created_by)
+    rows = (
+        db.query(gid)
+        .filter(
+            ComptaImport.date_import >= start,
+            ComptaImport.date_import < end,
+            or_(
+                ComptaImport.statut.is_(None),
+                ComptaImport.statut != "ERREUR",
+            ),
+        )
+        .distinct()
+        .all()
+    )
+    return {int(r[0]) for r in rows if r[0] is not None}
+
+
+def _compta_rappel_deja_envoye(db, user_id: int, start, end) -> bool:
+    from app.models.prospect_extras import Notification
+
+    return db.query(Notification.id).filter(
+        Notification.recipient_user_id == user_id,
+        Notification.template == _COMPTA_RAPPEL_TEMPLATE,
+        Notification.created_at >= start,
+        Notification.created_at < end,
+    ).first() is not None
+
+
+def _envoyer_rappels_compta() -> None:
+    """Crée les notifications in-app + push pour les imports manquants du jour."""
+    from app.core.database import SessionLocal
+    from app.services.notification_service import create_notif
+    from app.services.push_service import envoyer_push
+
+    now = datetime.utcnow()
+    start = datetime(now.year, now.month, now.day)
+    end = start + timedelta(days=1)
+
+    db = SessionLocal()
+    try:
+        gestionnaires = _compta_rappel_gestionnaires_actifs(db)
+        imported = _compta_rappel_imports_du_jour(db, start, end)
+        for u in gestionnaires:
+            if u.id in imported:
+                continue
+            if _compta_rappel_deja_envoye(db, u.id, start, end):
+                continue
+            try:
+                create_notif(
+                    db,
+                    user_id=u.id,
+                    title=_COMPTA_RAPPEL_TITRE,
+                    message=_COMPTA_RAPPEL_MESSAGE,
+                    payload={"type": "COMPTA_RAPPEL", "url": "/comptabilite"},
+                    template=_COMPTA_RAPPEL_TEMPLATE,
+                    envoyer_push_notif=False,
+                )
+                envoyer_push(
+                    u.id,
+                    titre=_COMPTA_RAPPEL_TITRE,
+                    message=_COMPTA_RAPPEL_MESSAGE,
+                    url="/comptabilite",
+                )
+            except Exception as e:
+                db.rollback()
+                print(f"⚠️ Rappel compta {u.id}: {e}")
+    finally:
+        db.close()
+
+
+async def boucle_rappel_compta():
+    """Boucle de fond : vérifie toutes les 5 minutes s'il est 15 h UTC."""
+    global _COMPTA_RAPPEL_DERNIERE_DATE
+    while True:
+        try:
+            now = datetime.utcnow()
+            today = now.date()
+            if now.hour == 15 and _COMPTA_RAPPEL_DERNIERE_DATE != today:
+                try:
+                    await asyncio.to_thread(_envoyer_rappels_compta)
+                    _COMPTA_RAPPEL_DERNIERE_DATE = today
+                except Exception as e:
+                    print(f"⚠️ Rappel comptable 15 h échoué: {e}")
+        except Exception as e:
+            print(f"⚠️ Boucle rappel comptable : {e}")
+        await asyncio.sleep(300)
+
+
+@app.on_event("startup")
+async def startup_rappel_compta():
+    """Démarre le rappel de 15 h sans jamais faire planter le startup."""
+    try:
+        asyncio.create_task(boucle_rappel_compta())
+    except Exception as e:
+        print(f"⚠️ Impossible de démarrer le rappel comptable: {e}")
+
 
 @app.on_event("startup")
 async def startup_event_original():

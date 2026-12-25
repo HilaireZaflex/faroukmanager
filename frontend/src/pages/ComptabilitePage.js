@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useQuery } from 'react-query';
+import * as XLSX from 'xlsx';
 import api from '../services/api';
 import useAuthStore from '../store/authStore';
 import './ComptabilitePage.css';
@@ -39,6 +40,12 @@ const todayISO = () => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 };
 
+const firstDayOfMonthISO = () => {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-01`;
+};
+
 const ESPECE_TYPE_LABELS = { RENTREE: 'Rentrée', SORTIE: 'Sortie' };
 const ESPECE_MODE_LABELS = { ESPECES: 'Espèces', BANQUE: 'Banque', CHEQUE: 'Chèque' };
 const ESPECE_STATUT_LABELS = {
@@ -75,6 +82,52 @@ const JOURNEE_AUDIT_LABELS = {
   ADMIN_OVERRIDE: 'Override admin',
 };
 
+const AUDIT_TABLE_LABELS = {
+  compta_especes: 'Opérations espèces',
+  compta_journees: 'Journées superviseur',
+};
+const AUDIT_ACTION_LABELS = {
+  CREATE: 'Création',
+  UPDATE: 'Modification',
+  VALIDATE: 'Validation',
+  CANCEL: 'Annulation',
+  ADMIN_OVERRIDE: 'Override admin',
+  REOPEN: 'Réouverture',
+};
+const auditActionClass = (action) => {
+  if (action === 'CREATE') return 'compta-badge-vert';
+  if (action === 'CANCEL') return 'compta-badge-rouge';
+  if (action === 'VALIDATE' || action === 'ADMIN_OVERRIDE') return 'compta-badge-orange';
+  if (action === 'REOPEN') return 'compta-badge-bleu';
+  return 'compta-badge-gris';
+};
+
+const resumeValeurAudit = (value) => {
+  if (value === null || value === undefined) return '—';
+  if (typeof value !== 'object') return String(value);
+  const keys = Object.keys(value);
+  if (keys.length === 0) return '—';
+  const importants = [
+    'statut', 'type', 'montant', 'solde_uv', 'solde_declare',
+    'solde_especes', 'ecart', 'motif', 'motif_rouverture', 'date',
+    'operation', 'journee_id', 'espece_id', 'pdv_id',
+  ];
+  const parts = [];
+  importants.forEach((k) => {
+    if (value[k] !== undefined && value[k] !== null && value[k] !== '') {
+      parts.push(`${k}=${value[k]}`);
+    }
+  });
+  if (parts.length === 0) {
+    keys.slice(0, 6).forEach((k) => {
+      const v = value[k];
+      parts.push(`${k}=${typeof v === 'object' ? JSON.stringify(v) : v}`);
+    });
+  }
+  const texte = parts.join(' · ');
+  return texte.length > 160 ? `${texte.slice(0, 157)}…` : texte;
+};
+
 const statutBadgeClass = (statut) => {
   if (statut === 'VALIDE') return 'compta-badge-vert';
   if (statut === 'BROUILLON') return 'compta-badge-orange';
@@ -95,11 +148,12 @@ const apiError = (err) => {
   return String(detail);
 };
 
-function Stat({ label, value, tone }) {
+function Stat({ label, value, tone, sub }) {
   return (
     <div className="compta-stat">
       <span className="label">{label}</span>
       <span className={`value${tone ? ` ${tone}` : ''}`}>{value}</span>
+      {sub ? <span className="sub">{sub}</span> : null}
     </div>
   );
 }
@@ -119,18 +173,22 @@ function BadgeCouleur({ couleur }) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export default function ComptabilitePage() {
-  const [activeTab, setActiveTab] = useState('import');
+  const [activeTab, setActiveTab] = useState('dashboard');
   const { user } = useAuthStore();
   const role = (user?.role || '').toLowerCase().replace('userrole.', '');
   const canValidate = ['gestionnaire', 'admin', 'manager', 'rc'].includes(role);
+  const isAdmin = role === 'admin';
 
   const tabs = [
+    { id: 'dashboard', label: '📊 Tableau de bord' },
     { id: 'import', label: '📥 Import' },
     { id: 'transactions', label: '📋 Transactions UV' },
     { id: 'soldes', label: '💰 Soldes PDV' },
     { id: 'especes', label: '💵 Rentrées / Sorties' },
     { id: 'inconnus', label: '⚠️ Numéros à rattacher' },
     ...(canValidate ? [{ id: 'validation', label: '✅ Validation' }] : []),
+    { id: 'rapports', label: '📈 Rapports' },
+    ...(isAdmin ? [{ id: 'audit', label: "📜 Journal d'audit" }] : []),
   ];
 
   return (
@@ -155,12 +213,15 @@ export default function ComptabilitePage() {
         ))}
       </div>
 
+      {activeTab === 'dashboard' && <DashboardTab />}
       {activeTab === 'import' && <ImportTab />}
       {activeTab === 'transactions' && <TransactionsTab />}
       {activeTab === 'soldes' && <SoldesTab />}
       {activeTab === 'especes' && <EspecesTab />}
       {activeTab === 'inconnus' && <InconnusTab />}
       {activeTab === 'validation' && canValidate && <ValidationTab />}
+      {activeTab === 'rapports' && <RapportsTab />}
+      {activeTab === 'audit' && isAdmin && <AuditTab />}
     </div>
   );
 }
@@ -2563,6 +2624,608 @@ function JourneeDetailPanel({
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Lot 4 — Tableau de bord
+// ─────────────────────────────────────────────────────────────────────────────
+
+function DashboardTab() {
+  const {
+    data, isLoading, isFetching, error, refetch,
+  } = useQuery(
+    ['compta-dashboard'],
+    async () => {
+      const { data: res } = await api.get('/compta/dashboard');
+      return res;
+    },
+    { refetchOnWindowFocus: false, keepPreviousData: true },
+  );
+
+  const d = data;
+  const topCreances = d?.top_creances || [];
+  const parSuperviseur = d?.par_superviseur || [];
+  const parGestionnaire = d?.par_gestionnaire || [];
+
+  return (
+    <div>
+      <div className="compta-head-row">
+        <div>
+          <h2 style={{ margin: 0 }}>Tableau de bord comptable</h2>
+          <p className="compta-hint" style={{ margin: '4px 0 0' }}>
+            Créances, avoirs, soldes et activité de récupération.
+          </p>
+        </div>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          onClick={() => refetch()}
+          disabled={isFetching}
+        >
+          {isFetching ? 'Actualisation…' : '🔄 Actualiser'}
+        </button>
+      </div>
+
+      {error && <div className="compta-error">{apiError(error)}</div>}
+
+      {isLoading ? (
+        <div className="compta-muted">Chargement du tableau de bord…</div>
+      ) : !d ? (
+        <div className="compta-muted">Données indisponibles.</div>
+      ) : (
+        <>
+          <div className="compta-grid compta-kpi-grid">
+            <Stat
+              label="Créances"
+              value={`${fmtMontant(d.montant_creances)} FCFA`}
+              tone="rouge"
+              sub={`${d.nb_creances ?? 0} PDV`}
+            />
+            <Stat
+              label="Avoirs"
+              value={`${fmtMontant(d.montant_avoirs)} FCFA`}
+              tone="vert"
+              sub={`${d.nb_avoirs ?? 0} PDV`}
+            />
+            <Stat
+              label="Solde UV total"
+              value={`${fmtMontant(d.solde_uv_total)} FCFA`}
+              tone="orange"
+            />
+            <Stat
+              label="Solde espèces total"
+              value={`${fmtMontant(d.solde_especes_total)} FCFA`}
+              tone="orange"
+            />
+            <Stat
+              label="Validations en attente"
+              value={d.validations_en_attente ?? 0}
+              tone="orange"
+            />
+            <Stat
+              label="Imports en retard"
+              value={d.imports_en_retard ?? 0}
+              tone={(d.imports_en_retard || 0) > 0 ? 'rouge' : 'vert'}
+            />
+          </div>
+
+          <div className="compta-banner">
+            {d.derniere_transaction ? (
+              <span>
+                Dernière transaction :{' '}
+                <strong>{fmtDate(d.derniere_transaction.date_heure)}</strong>
+                {' '}· PDV n°{' '}
+                <strong>{d.derniere_transaction.numero_pdv || '—'}</strong>
+              </span>
+            ) : (
+              <span>Dernière transaction : aucune</span>
+            )}
+          </div>
+
+          <div className="compta-card">
+            <h2>Top 10 créances</h2>
+            {topCreances.length === 0 ? (
+              <div className="compta-muted">Aucune créance sur ce périmètre.</div>
+            ) : (
+              <div className="table-wrapper">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>PDV</th>
+                      <th>Superviseur</th>
+                      <th>Gestionnaire</th>
+                      <th>Solde UV</th>
+                      <th>Jours de créance</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {topCreances.map((it) => (
+                      <tr key={it.pdv_id}>
+                        <td>
+                          <div className="compta-pdv-cell">
+                            <span className="num">{it.numero_pdv || '—'}</span>
+                            <span className="nom">{it.pdv_nom || '—'}</span>
+                          </div>
+                        </td>
+                        <td className="compta-nowrap">{it.superviseur || '—'}</td>
+                        <td className="compta-nowrap">{it.gestionnaire || '—'}</td>
+                        <td className="compta-montant compta-texte-rouge" style={{ fontWeight: 700 }}>
+                          {fmtMontant(it.solde_uv)}
+                        </td>
+                        <td className="compta-nowrap">
+                          {it.jours_creance === null || it.jours_creance === undefined
+                            ? '—'
+                            : `${it.jours_creance} j`}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div className="compta-dashboard-grid">
+            <div className="compta-card">
+              <h2>Récupérations par superviseur</h2>
+              {parSuperviseur.length === 0 ? (
+                <div className="compta-muted">Aucune opération en espèces.</div>
+              ) : (
+                <div className="table-wrapper">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Superviseur</th>
+                        <th>Rentrées</th>
+                        <th>Sorties</th>
+                        <th>Opérations</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {parSuperviseur.map((it) => (
+                        <tr key={it.superviseur || 'non-affecte'}>
+                          <td className="compta-nowrap">{it.superviseur || '—'}</td>
+                          <td className="compta-montant compta-texte-vert">
+                            {fmtMontant(it.rentrees)}
+                          </td>
+                          <td className="compta-montant compta-texte-rouge">
+                            {fmtMontant(it.sorties)}
+                          </td>
+                          <td className="compta-nowrap">{it.nb_operations ?? 0}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {parGestionnaire.length > 0 && (
+              <div className="compta-card">
+                <h2>Récupérations par gestionnaire</h2>
+                <div className="table-wrapper">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Gestionnaire</th>
+                        <th>Rentrées</th>
+                        <th>Sorties</th>
+                        <th>Nb PDV</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {parGestionnaire.map((it) => (
+                        <tr key={it.gestionnaire || 'non-affecte'}>
+                          <td className="compta-nowrap">{it.gestionnaire || '—'}</td>
+                          <td className="compta-montant compta-texte-vert">
+                            {fmtMontant(it.rentrees)}
+                          </td>
+                          <td className="compta-montant compta-texte-rouge">
+                            {fmtMontant(it.sorties)}
+                          </td>
+                          <td className="compta-nowrap">{it.nb_pdv ?? 0}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Lot 4 — Rapports par superviseur / gestionnaire + export Excel
+// ─────────────────────────────────────────────────────────────────────────────
+
+const RAPPORT_COLONNES = [
+  { key: 'superviseur', label: 'Superviseur', kind: 'texte' },
+  { key: 'gestionnaire', label: 'Gestionnaire', kind: 'texte' },
+  { key: 'nb_pdv', label: 'Nb PDV', kind: 'nombre' },
+  { key: 'total_envoie', label: 'Total envoyé', kind: 'montant' },
+  { key: 'total_retour', label: 'Total retour', kind: 'montant' },
+  { key: 'solde_uv', label: 'Solde UV', kind: 'solde' },
+  { key: 'total_rentrees', label: 'Rentrées', kind: 'vert' },
+  { key: 'total_sorties', label: 'Sorties', kind: 'rouge' },
+  { key: 'solde_especes', label: 'Solde espèces', kind: 'solde' },
+  { key: 'nb_operations', label: 'Nb opérations', kind: 'nombre' },
+  { key: 'nb_journees_approuvees', label: 'Journées approuvées', kind: 'nombre' },
+  { key: 'nb_journees_rejetees', label: 'Journées rejetées', kind: 'rouge_nombre' },
+];
+
+const RAPPORT_COLONNES_GEST = [
+  { key: 'gestionnaire', label: 'Gestionnaire', kind: 'texte' },
+  { key: 'superviseur', label: 'Superviseur', kind: 'texte' },
+  ...RAPPORT_COLONNES.slice(2),
+];
+
+const feuilleRapport = (colonnes, items) => {
+  const aoa = [
+    colonnes.map((c) => c.label),
+    ...items.map((it) => colonnes.map((c) => {
+      const v = it[c.key];
+      return v === null || v === undefined ? '' : v;
+    })),
+  ];
+  return XLSX.utils.aoa_to_sheet(aoa);
+};
+
+function RapportCellule({ colonne, item }) {
+  const valeur = item[colonne.key];
+  if (colonne.kind === 'texte') {
+    return <td className="compta-nowrap">{valeur || '—'}</td>;
+  }
+  if (colonne.kind === 'nombre') {
+    return <td className="compta-nowrap">{valeur ?? 0}</td>;
+  }
+  if (colonne.kind === 'rouge_nombre') {
+    return (
+      <td className={`compta-nowrap${Number(valeur || 0) > 0 ? ' compta-texte-rouge' : ''}`}>
+        {valeur ?? 0}
+      </td>
+    );
+  }
+  let classe = 'compta-montant';
+  if (colonne.kind === 'vert') classe += ' compta-texte-vert';
+  else if (colonne.kind === 'rouge') classe += ' compta-texte-rouge';
+  else if (colonne.kind === 'solde') {
+    if (Number(valeur || 0) > 0) classe += ' compta-texte-rouge';
+    else if (Number(valeur || 0) < 0) classe += ' compta-texte-vert';
+  }
+  return <td className={classe}>{fmtMontant(valeur)}</td>;
+}
+
+function RapportTable({ colonnes, items }) {
+  if (items.length === 0) {
+    return <div className="compta-muted">Aucune donnée sur la période.</div>;
+  }
+  return (
+    <div className="table-wrapper">
+      <table>
+        <thead>
+          <tr>
+            {colonnes.map((c) => <th key={c.key}>{c.label}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((it, index) => (
+            <tr key={`${it.superviseur || ''}-${it.gestionnaire || ''}-${index}`}>
+              {colonnes.map((c) => (
+                <RapportCellule key={c.key} colonne={c} item={it} />
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function RapportsTab() {
+  const { user } = useAuthStore();
+  const role = (user?.role || '').toLowerCase().replace('userrole.', '');
+  const canGestionnaires = ['admin', 'manager', 'rc'].includes(role);
+  const [depuis, setDepuis] = useState(firstDayOfMonthISO());
+  const [jusquA, setJusquA] = useState(todayISO());
+
+  const supQuery = useQuery(
+    ['compta-rapport-superviseurs', depuis, jusquA],
+    async () => {
+      const { data } = await api.get('/compta/rapports/superviseurs', {
+        params: { depuis, jusqu_a: jusquA },
+      });
+      return data;
+    },
+    { keepPreviousData: true, refetchOnWindowFocus: false },
+  );
+
+  const gestQuery = useQuery(
+    ['compta-rapport-gestionnaires', depuis, jusquA],
+    async () => {
+      const { data } = await api.get('/compta/rapports/gestionnaires', {
+        params: { depuis, jusqu_a: jusquA },
+      });
+      return data;
+    },
+    {
+      enabled: canGestionnaires,
+      keepPreviousData: true,
+      refetchOnWindowFocus: false,
+    },
+  );
+
+  const supItems = supQuery.data?.items || [];
+  const gestItems = gestQuery.data?.items || [];
+
+  const exporter = () => {
+    const classeur = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(
+      classeur,
+      feuilleRapport(RAPPORT_COLONNES, supItems),
+      'Par superviseur',
+    );
+    if (canGestionnaires) {
+      XLSX.utils.book_append_sheet(
+        classeur,
+        feuilleRapport(RAPPORT_COLONNES_GEST, gestItems),
+        'Par gestionnaire',
+      );
+    }
+    XLSX.writeFile(
+      classeur,
+      `rapport-comptabilite-${depuis}_${jusquA}.xlsx`,
+    );
+  };
+
+  return (
+    <div>
+      <div className="compta-card">
+        <div className="compta-head-row">
+          <div>
+            <h2 style={{ margin: 0 }}>Rapports comptables</h2>
+            <p className="compta-hint" style={{ margin: '4px 0 0' }}>
+              Agrégats UV, espèces et journées sur la période sélectionnée.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={exporter}
+          >
+            ⬇️ Export Excel
+          </button>
+        </div>
+
+        <div className="compta-filters">
+          <div className="field">
+            <label>Depuis</label>
+            <input
+              type="date"
+              value={depuis}
+              onChange={(e) => setDepuis(e.target.value)}
+            />
+          </div>
+          <div className="field">
+            <label>Jusqu’à</label>
+            <input
+              type="date"
+              value={jusquA}
+              onChange={(e) => setJusquA(e.target.value)}
+            />
+          </div>
+        </div>
+
+        {supQuery.error && (
+          <div className="compta-error">{apiError(supQuery.error)}</div>
+        )}
+        {canGestionnaires && gestQuery.error && (
+          <div className="compta-error">{apiError(gestQuery.error)}</div>
+        )}
+
+        <h3>Par superviseur</h3>
+        {supQuery.isLoading ? (
+          <div className="compta-muted">Chargement du rapport…</div>
+        ) : (
+          <RapportTable colonnes={RAPPORT_COLONNES} items={supItems} />
+        )}
+
+        {canGestionnaires && (
+          <>
+            <h3 style={{ marginTop: 18 }}>Par gestionnaire</h3>
+            {gestQuery.isLoading ? (
+              <div className="compta-muted">Chargement du rapport…</div>
+            ) : (
+              <RapportTable colonnes={RAPPORT_COLONNES_GEST} items={gestItems} />
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Lot 4 — Journal d'audit (admin)
+// ─────────────────────────────────────────────────────────────────────────────
+
+function AuditTab() {
+  const [tableFilter, setTableFilter] = useState('');
+  const [actionFilter, setActionFilter] = useState('');
+  const [depuis, setDepuis] = useState('');
+  const [jusquA, setJusquA] = useState('');
+  const [page, setPage] = useState(0);
+  const limit = 50;
+
+  const {
+    data, isLoading, isFetching, error,
+  } = useQuery(
+    ['compta-audit', tableFilter, actionFilter, depuis, jusquA, page],
+    async () => {
+      const params = { skip: page * limit, limit };
+      if (tableFilter) params.table = tableFilter;
+      if (actionFilter) params.action = actionFilter;
+      if (depuis) params.depuis = depuis;
+      if (jusquA) params.jusqu_a = jusquA;
+      const { data: res } = await api.get('/compta/audit', { params });
+      return res;
+    },
+    { keepPreviousData: true, refetchOnWindowFocus: false },
+  );
+
+  const items = data?.items || [];
+  const count = data?.count || 0;
+  const totalPages = Math.max(1, Math.ceil(count / limit));
+
+  return (
+    <div className="compta-card">
+      <div className="compta-head-row">
+        <div>
+          <h2 style={{ margin: 0 }}>Journal d'audit</h2>
+          <p className="compta-hint" style={{ margin: '4px 0 0' }}>
+            Créations, modifications, validations et annulations comptables.
+          </p>
+        </div>
+      </div>
+
+      <div className="compta-filters">
+        <div className="field">
+          <label>Table</label>
+          <select
+            value={tableFilter}
+            onChange={(e) => {
+              setTableFilter(e.target.value);
+              setPage(0);
+            }}
+          >
+            <option value="">Toutes</option>
+            <option value="compta_especes">Opérations espèces</option>
+            <option value="compta_journees">Journées superviseur</option>
+          </select>
+        </div>
+        <div className="field">
+          <label>Action</label>
+          <select
+            value={actionFilter}
+            onChange={(e) => {
+              setActionFilter(e.target.value);
+              setPage(0);
+            }}
+          >
+            <option value="">Toutes</option>
+            <option value="CREATE">Création</option>
+            <option value="UPDATE">Modification</option>
+            <option value="VALIDATE">Validation</option>
+            <option value="CANCEL">Annulation</option>
+            <option value="ADMIN_OVERRIDE">Override admin</option>
+            <option value="REOPEN">Réouverture</option>
+          </select>
+        </div>
+        <div className="field">
+          <label>Depuis</label>
+          <input
+            type="date"
+            value={depuis}
+            onChange={(e) => {
+              setDepuis(e.target.value);
+              setPage(0);
+            }}
+          />
+        </div>
+        <div className="field">
+          <label>Jusqu’à</label>
+          <input
+            type="date"
+            value={jusquA}
+            onChange={(e) => {
+              setJusquA(e.target.value);
+              setPage(0);
+            }}
+          />
+        </div>
+      </div>
+
+      {error && <div className="compta-error">{apiError(error)}</div>}
+
+      {isLoading ? (
+        <div className="compta-muted">Chargement du journal…</div>
+      ) : items.length === 0 ? (
+        <div className="compta-muted">Aucune entrée d’audit pour ces filtres.</div>
+      ) : (
+        <div className="table-wrapper">
+          <table>
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Auteur</th>
+                <th>Table</th>
+                <th>Action</th>
+                <th>Enregistrement</th>
+                <th>Ancienne valeur</th>
+                <th>Nouvelle valeur</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((it) => {
+                const ancienne = resumeValeurAudit(it.ancienne_valeur);
+                const nouvelle = resumeValeurAudit(it.nouvelle_valeur);
+                return (
+                  <tr key={it.id}>
+                    <td className="compta-nowrap">{fmtDate(it.created_at)}</td>
+                    <td className="compta-nowrap">{it.auteur_nom || '—'}</td>
+                    <td className="compta-nowrap">
+                      {AUDIT_TABLE_LABELS[it.table_nom] || it.table_nom}
+                      <div className="compta-hint" style={{ margin: 0 }}>
+                        {it.table_nom}
+                      </div>
+                    </td>
+                    <td className="compta-nowrap">
+                      <span className={`compta-badge ${auditActionClass(it.action)}`}>
+                        {AUDIT_ACTION_LABELS[it.action] || it.action}
+                      </span>
+                    </td>
+                    <td className="compta-nowrap">#{it.enregistrement_id}</td>
+                    <td>
+                      <span className="compta-resume" title={ancienne}>{ancienne}</span>
+                    </td>
+                    <td>
+                      <span className="compta-resume" title={nouvelle}>{nouvelle}</span>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <div className="compta-pagination">
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          disabled={page <= 0}
+          onClick={() => setPage((p) => Math.max(0, p - 1))}
+        >
+          Précédent
+        </button>
+        <span>
+          Page {Math.min(page + 1, totalPages)} / {totalPages} · {count} entrée(s)
+        </span>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          disabled={page + 1 >= totalPages}
+          onClick={() => setPage((p) => p + 1)}
+        >
+          Suivant
+        </button>
+        {isFetching && !isLoading && <span>Mise à jour…</span>}
+      </div>
     </div>
   );
 }

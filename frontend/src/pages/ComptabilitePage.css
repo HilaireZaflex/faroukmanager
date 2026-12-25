@@ -654,3 +654,45 @@
   outline: none;
   border-color: #FF6900;
 }
+
+/* ── Lot 4 : tableau de bord / rapports / audit ─────────────────────────── */
+
+.compta-stat .sub {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.compta-kpi-grid {
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+}
+
+.compta-dashboard-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 16px;
+  align-items: start;
+  margin-bottom: 16px;
+}
+
+.compta-dashboard-grid .compta-card {
+  margin-bottom: 0;
+  height: 100%;
+}
+
+.compta-texte-rouge { color: #ff6b7a; }
+.compta-texte-vert { color: #4fe0b4; }
+.compta-nowrap { white-space: nowrap; }
+
+.compta-resume {
+  display: inline-block;
+  max-width: 300px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+  font-size: 12px;
+  color: var(--text-secondary);
+}

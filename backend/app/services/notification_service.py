@@ -22,6 +22,8 @@ def create_notif(
     message: str,
     prospect_id: Optional[int] = None,
     payload: Optional[dict] = None,
+    template: Optional[str] = None,
+    envoyer_push_notif: bool = True,
 ) -> Notification:
     notif = Notification(
         recipient_user_id=user_id,
@@ -30,6 +32,7 @@ def create_notif(
         title=title,
         message=message,
         related_prospect_id=prospect_id,
+        template=template,
         payload=payload or {},
         created_at=datetime.utcnow(),
     )
@@ -40,11 +43,12 @@ def create_notif(
     # Relais vers le téléphone : la notification doit apparaître même quand
     # l'application est fermée. L'envoi est fait en tâche de fond et ne peut
     # jamais faire échouer l'action métier.
-    try:
-        from app.services.push_service import notifier_push_etape
-        notifier_push_etape(db, notif)
-    except Exception:
-        pass
+    if envoyer_push_notif:
+        try:
+            from app.services.push_service import notifier_push_etape
+            notifier_push_etape(db, notif)
+        except Exception:
+            pass
 
     return notif
 
