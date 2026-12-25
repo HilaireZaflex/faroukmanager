@@ -440,6 +440,30 @@ async def auto_migrate():
         "CREATE INDEX IF NOT EXISTS ix_compta_audit_table_enregistrement ON compta_audit (table_nom, enregistrement_id)",
         "CREATE INDEX IF NOT EXISTS ix_compta_audit_auteur ON compta_audit (auteur_id)",
         "CREATE INDEX IF NOT EXISTS ix_compta_audit_created ON compta_audit (created_at)",
+        # ── Comptabilité Lot 3 : journées superviseur + validation gestionnaire ──
+        """CREATE TABLE IF NOT EXISTS compta_journees (
+            id SERIAL PRIMARY KEY,
+            superviseur_id INTEGER NOT NULL REFERENCES users(id),
+            superviseur_nom VARCHAR(200) NOT NULL,
+            date DATE NOT NULL,
+            solde_declare BIGINT,
+            total_rentrees BIGINT DEFAULT 0,
+            total_sorties BIGINT DEFAULT 0,
+            solde_especes BIGINT DEFAULT 0,
+            nb_operations INTEGER DEFAULT 0,
+            ecart BIGINT,
+            statut VARCHAR(20) DEFAULT 'EN_ATTENTE' NOT NULL,
+            motif TEXT,
+            gestionnaire_id INTEGER REFERENCES users(id),
+            valide_par_id INTEGER REFERENCES users(id),
+            date_validation TIMESTAMP,
+            created_at TIMESTAMP DEFAULT NOW() NOT NULL,
+            updated_at TIMESTAMP DEFAULT NOW() NOT NULL
+        )""",
+        "CREATE INDEX IF NOT EXISTS ix_compta_journees_superviseur ON compta_journees (superviseur_id)",
+        "CREATE INDEX IF NOT EXISTS ix_compta_journees_date ON compta_journees (date)",
+        "CREATE INDEX IF NOT EXISTS ix_compta_journees_statut ON compta_journees (statut)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_compta_journees_sup_date ON compta_journees (superviseur_id, date)",
     ]
     try:
         with engine.connect() as conn:
@@ -634,6 +658,30 @@ async def auto_migrate():
                     "CREATE INDEX IF NOT EXISTS ix_compta_audit_table_enregistrement ON compta_audit (table_nom, enregistrement_id)",
                     "CREATE INDEX IF NOT EXISTS ix_compta_audit_auteur ON compta_audit (auteur_id)",
                     "CREATE INDEX IF NOT EXISTS ix_compta_audit_created ON compta_audit (created_at)",
+                    # ── Comptabilité Lot 3 : journées superviseur + validation gestionnaire (parité SQLite) ──
+                    """CREATE TABLE IF NOT EXISTS compta_journees (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        superviseur_id INTEGER NOT NULL REFERENCES users(id),
+                        superviseur_nom VARCHAR(200) NOT NULL,
+                        date DATE NOT NULL,
+                        solde_declare BIGINT,
+                        total_rentrees BIGINT DEFAULT 0,
+                        total_sorties BIGINT DEFAULT 0,
+                        solde_especes BIGINT DEFAULT 0,
+                        nb_operations INTEGER DEFAULT 0,
+                        ecart BIGINT,
+                        statut VARCHAR(20) DEFAULT 'EN_ATTENTE' NOT NULL,
+                        motif TEXT,
+                        gestionnaire_id INTEGER REFERENCES users(id),
+                        valide_par_id INTEGER REFERENCES users(id),
+                        date_validation TIMESTAMP,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
+                    )""",
+                    "CREATE INDEX IF NOT EXISTS ix_compta_journees_superviseur ON compta_journees (superviseur_id)",
+                    "CREATE INDEX IF NOT EXISTS ix_compta_journees_date ON compta_journees (date)",
+                    "CREATE INDEX IF NOT EXISTS ix_compta_journees_statut ON compta_journees (statut)",
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_compta_journees_sup_date ON compta_journees (superviseur_id, date)",
                 ]:
                     try:
                         conn.execute(text(sql))

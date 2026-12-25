@@ -19,6 +19,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import relationship
 
@@ -121,6 +122,43 @@ class ComptaEspece(Base):
     modifiable_jusqu_a = Column(DateTime, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+class ComptaJournee(Base):
+    """Journée de caisse d'un superviseur (Lot 3 — récupérations + validation).
+
+    Une ligne par (superviseur, date). Les totaux sont recalculés à partir des
+    opérations espèces VALIDE du superviseur pour la date. Le gestionnaire
+    valide la journée en bloc (APPROUVER / APPROUVER_ECART / REJETER).
+    """
+
+    __tablename__ = "compta_journees"
+    __table_args__ = (
+        UniqueConstraint(
+            "superviseur_id", "date", name="uq_compta_journees_sup_date",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    superviseur_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    superviseur_nom = Column(String(200), nullable=False)
+    date = Column(Date, nullable=False, index=True)
+    solde_declare = Column(BigInteger, nullable=True)
+    total_rentrees = Column(BigInteger, default=0)
+    total_sorties = Column(BigInteger, default=0)
+    solde_especes = Column(BigInteger, default=0)
+    nb_operations = Column(Integer, default=0)
+    ecart = Column(BigInteger, nullable=True)
+    # 'EN_ATTENTE' | 'APPROUVEE' | 'APPROUVEE_ECART' | 'REJETEE'
+    statut = Column(String(20), default="EN_ATTENTE", nullable=False)
+    motif = Column(Text, nullable=True)
+    gestionnaire_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    valide_par_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    date_validation = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False,
+    )
 
 
 class ComptaAudit(Base):

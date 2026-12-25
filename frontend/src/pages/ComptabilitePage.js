@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useQuery } from 'react-query';
 import api from '../services/api';
+import useAuthStore from '../store/authStore';
 import './ComptabilitePage.css';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -51,6 +52,27 @@ const ESPECE_AUDIT_LABELS = {
   UPDATE: 'Modification',
   VALIDATE: 'Validation',
   CANCEL: 'Annulation',
+  ADMIN_OVERRIDE: 'Override admin',
+};
+
+const JOURNEE_STATUT_LABELS = {
+  EN_ATTENTE: 'En attente',
+  APPROUVEE: 'Approuvée',
+  APPROUVEE_ECART: 'Approuvée avec écart',
+  REJETEE: 'Rejetée',
+};
+const JOURNEE_STATUT_CLASSES = {
+  EN_ATTENTE: 'compta-badge-orange',
+  APPROUVEE: 'compta-badge-vert',
+  APPROUVEE_ECART: 'compta-badge-bleu',
+  REJETEE: 'compta-badge-rouge',
+};
+const JOURNEE_AUDIT_LABELS = {
+  CREATE: 'Déclaration',
+  UPDATE: 'Correction du solde',
+  VALIDATE: 'Validation',
+  REOPEN: 'Réouverture',
+  ADMIN_OVERRIDE: 'Override admin',
 };
 
 const statutBadgeClass = (statut) => {
@@ -98,6 +120,9 @@ function BadgeCouleur({ couleur }) {
 
 export default function ComptabilitePage() {
   const [activeTab, setActiveTab] = useState('import');
+  const { user } = useAuthStore();
+  const role = (user?.role || '').toLowerCase().replace('userrole.', '');
+  const canValidate = ['gestionnaire', 'admin', 'manager', 'rc'].includes(role);
 
   const tabs = [
     { id: 'import', label: '📥 Import' },
@@ -105,6 +130,7 @@ export default function ComptabilitePage() {
     { id: 'soldes', label: '💰 Soldes PDV' },
     { id: 'especes', label: '💵 Rentrées / Sorties' },
     { id: 'inconnus', label: '⚠️ Numéros à rattacher' },
+    ...(canValidate ? [{ id: 'validation', label: '✅ Validation' }] : []),
   ];
 
   return (
@@ -134,6 +160,7 @@ export default function ComptabilitePage() {
       {activeTab === 'soldes' && <SoldesTab />}
       {activeTab === 'especes' && <EspecesTab />}
       {activeTab === 'inconnus' && <InconnusTab />}
+      {activeTab === 'validation' && canValidate && <ValidationTab />}
     </div>
   );
 }
@@ -1044,10 +1071,101 @@ function RattacherModal({ group, onClose, onDone }) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Bloc superviseur : déclaration du solde du jour
+// ─────────────────────────────────────────────────────────────────────────────
+
+function DeclarationSoldeJour() {
+  const [dateJour, setDateJour] = useState(todayISO());
+  const [solde, setSolde] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(null);
+  const [success, setSuccess] = useState(null);
+
+  const enregistrer = async () => {
+    setError(null);
+    setSuccess(null);
+    if (!dateJour) {
+      setError('La date est obligatoire.');
+      return;
+    }
+    const valeur = Number(solde);
+    if (
+      solde === ''
+      || !Number.isFinite(valeur)
+      || !Number.isInteger(valeur)
+      || valeur < 0
+    ) {
+      setError('Le solde déclaré doit être un entier FCFA supérieur ou égal à 0.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await api.post('/compta/journees/declarer', {
+        date: dateJour,
+        solde_declare: valeur,
+      });
+      setSuccess('Solde du jour enregistré.');
+      setSolde('');
+    } catch (e) {
+      setError(apiError(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="compta-card compta-declare-card">
+      <h2>Déclarer mon solde du jour</h2>
+      <p className="compta-hint" style={{ marginTop: 0 }}>
+        Saisissez le solde espèces que vous avez compté en fin de journée. Le gestionnaire
+        l’utilisera pour rapprocher la journée.
+      </p>
+      {error && <div className="compta-error">{error}</div>}
+      {success && <div className="compta-success">{success}</div>}
+      <div className="compta-form-grid">
+        <div className="field">
+          <label>Date</label>
+          <input
+            type="date"
+            value={dateJour}
+            onChange={(e) => setDateJour(e.target.value)}
+          />
+        </div>
+        <div className="field">
+          <label>Solde déclaré (FCFA)</label>
+          <input
+            type="number"
+            min="0"
+            step="1"
+            inputMode="numeric"
+            value={solde}
+            onChange={(e) => setSolde(e.target.value)}
+            placeholder="Ex. 250000"
+          />
+        </div>
+      </div>
+      <div className="compta-actions">
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={enregistrer}
+          disabled={saving}
+        >
+          {saving ? 'Enregistrement…' : 'Enregistrer'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Onglet Rentrées / Sorties (opérations espèces)
 // ─────────────────────────────────────────────────────────────────────────────
 
 function EspecesTab() {
+  const { user } = useAuthStore();
+  const role = (user?.role || '').toLowerCase().replace('userrole.', '');
+  const isSuperviseur = role === 'superviseur';
   const [form, setForm] = useState({
     date: todayISO(),
     type: 'RENTREE',
@@ -1295,6 +1413,7 @@ function EspecesTab() {
 
   return (
     <>
+      {isSuperviseur && <DeclarationSoldeJour />}
       <div className="compta-card">
         <div className="compta-head-row">
           <div>
@@ -1854,6 +1973,596 @@ function EspeceHistoriqueModal({ espece, onClose }) {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Onglet Validation (Lot 3) — journées superviseurs
+// ─────────────────────────────────────────────────────────────────────────────
+
+function ValidationTab() {
+  const [dateJour, setDateJour] = useState(todayISO());
+  const [statutFilter, setStatutFilter] = useState('');
+  const [selected, setSelected] = useState(null);
+  const { user } = useAuthStore();
+  const role = (user?.role || '').toLowerCase().replace('userrole.', '');
+  const isAdmin = role === 'admin';
+
+  useEffect(() => {
+    setSelected(null);
+  }, [dateJour]);
+
+  const {
+    data: listData, isLoading, isFetching, error: listError, refetch,
+  } = useQuery(
+    ['compta-journees', dateJour, statutFilter],
+    async () => {
+      const params = { date: dateJour };
+      if (statutFilter) params.statut = statutFilter;
+      const { data } = await api.get('/compta/journees', { params });
+      return data;
+    },
+    { keepPreviousData: true, refetchOnWindowFocus: false },
+  );
+
+  const items = listData?.items || [];
+
+  return (
+    <div className="compta-validation-layout">
+      <div className="compta-card">
+        <div className="compta-head-row">
+          <div>
+            <h2 style={{ margin: 0 }}>Validation des journées superviseurs</h2>
+            <p className="compta-hint" style={{ margin: '4px 0 0' }}>
+              Solde logiciel = rentrées VALIDE − sorties VALIDE. Écart = solde logiciel − solde déclaré.
+            </p>
+          </div>
+        </div>
+
+        <div className="compta-filters">
+          <div className="field">
+            <label>Date</label>
+            <input
+              type="date"
+              value={dateJour}
+              onChange={(e) => setDateJour(e.target.value)}
+            />
+          </div>
+          <div className="field" style={{ minWidth: 180 }}>
+            <label>Statut</label>
+            <select
+              value={statutFilter}
+              onChange={(e) => setStatutFilter(e.target.value)}
+            >
+              <option value="">Toutes</option>
+              <option value="EN_ATTENTE">En attente</option>
+              <option value="APPROUVEES">Approuvées</option>
+              <option value="REJETEES">Rejetées</option>
+            </select>
+          </div>
+        </div>
+
+        {listError && <div className="compta-error">{apiError(listError)}</div>}
+
+        {isLoading ? (
+          <div className="compta-muted">Chargement des journées…</div>
+        ) : items.length === 0 ? (
+          <div className="compta-muted">Aucun superviseur pour ces filtres.</div>
+        ) : (
+          <div className="compta-journees-list">
+            {items.map((it) => {
+              const ecart = it.ecart;
+              const ecartZero = ecart !== null && ecart !== undefined
+                && Number(ecart) === 0;
+              const selectedHere = selected
+                && selected.superviseur_id === it.superviseur_id;
+              const key = `${it.superviseur_id ?? it.superviseur_nom}-${it.date}`;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  className={`compta-journee-card${selectedHere ? ' selected' : ''}`}
+                  disabled={it.superviseur_id === null || it.superviseur_id === undefined}
+                  onClick={() => {
+                    if (it.superviseur_id === null || it.superviseur_id === undefined) {
+                      return;
+                    }
+                    setSelected({
+                      superviseur_id: it.superviseur_id,
+                      superviseur_nom: it.superviseur_nom,
+                      date: it.date,
+                    });
+                  }}
+                >
+                  <div className="compta-journee-head">
+                    <span className="nom">{it.superviseur_nom || 'Superviseur inconnu'}</span>
+                    <span
+                      className={`compta-badge ${
+                        JOURNEE_STATUT_CLASSES[it.statut] || 'compta-badge-gris'
+                      }`}
+                    >
+                      {JOURNEE_STATUT_LABELS[it.statut] || it.statut}
+                    </span>
+                  </div>
+                  <div className="compta-journee-grid">
+                    <div>
+                      <span className="label">Opérations</span>
+                      <span className="value">{it.nb_operations}</span>
+                    </div>
+                    <div>
+                      <span className="label">Rentrées</span>
+                      <span className="value vert compta-montant">
+                        {fmtMontant(it.total_rentrees)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="label">Sorties</span>
+                      <span className="value rouge compta-montant">
+                        {fmtMontant(it.total_sorties)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="label">Solde espèces</span>
+                      <span className="value orange compta-montant">
+                        {fmtMontant(it.solde_especes)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="label">Solde déclaré</span>
+                      <span className="value compta-montant">
+                        {it.solde_declare === null || it.solde_declare === undefined
+                          ? '—'
+                          : fmtMontant(it.solde_declare)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="label">Écart</span>
+                      <span
+                        className={`value compta-montant ${
+                          ecartZero
+                            ? 'vert'
+                            : (ecart === null || ecart === undefined ? '' : 'rouge')
+                        }`}
+                      >
+                        {ecart === null || ecart === undefined
+                          ? '—'
+                          : fmtMontant(ecart)}
+                      </span>
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {isFetching && !isLoading && (
+          <div className="compta-muted" style={{ marginTop: 8 }}>Mise à jour…</div>
+        )}
+      </div>
+
+      {selected && (
+        <JourneeDetailPanel
+          superviseurId={selected.superviseur_id}
+          superviseurNom={selected.superviseur_nom}
+          dateJour={selected.date || dateJour}
+          isAdmin={isAdmin}
+          onClose={() => setSelected(null)}
+          onChanged={() => refetch()}
+        />
+      )}
+    </div>
+  );
+}
+
+function JourneeDetailPanel({
+  superviseurId, superviseurNom, dateJour, isAdmin, onClose, onChanged,
+}) {
+  const [modalDecision, setModalDecision] = useState(null);
+  const [motif, setMotif] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(null);
+  const [success, setSuccess] = useState(null);
+
+  const {
+    data, isLoading, error: queryError, refetch,
+  } = useQuery(
+    ['compta-journee-detail', superviseurId, dateJour],
+    async () => {
+      const { data: res } = await api.get(
+        `/compta/journees/${superviseurId}/${dateJour}`,
+      );
+      return res;
+    },
+    { refetchOnWindowFocus: false },
+  );
+
+  const locked = Boolean(
+    data && ['APPROUVEE', 'APPROUVEE_ECART'].includes(data.statut),
+  );
+  const ecartZero = Boolean(
+    data && data.ecart !== null && data.ecart !== undefined
+    && Number(data.ecart) === 0,
+  );
+
+  const rafraichir = async () => {
+    await refetch();
+    if (onChanged) onChanged();
+  };
+
+  const valider = async (decision, motifTexte) => {
+    setSaving(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      await api.post(`/compta/journees/${superviseurId}/${dateJour}/valider`, {
+        decision,
+        motif: motifTexte || null,
+      });
+      setSuccess('Décision enregistrée.');
+      setModalDecision(null);
+      setMotif('');
+      await rafraichir();
+    } catch (e) {
+      setError(apiError(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const rouvrir = async () => {
+    if (!motif.trim()) {
+      setError('Le motif de réouverture est obligatoire.');
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      await api.post(`/compta/journees/${superviseurId}/${dateJour}/rouvrir`, {
+        motif: motif.trim(),
+      });
+      setSuccess('Journée rouverte.');
+      setModalDecision(null);
+      setMotif('');
+      await rafraichir();
+    } catch (e) {
+      setError(apiError(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openModal = (decision) => {
+    setMotif('');
+    setError(null);
+    setSuccess(null);
+    setModalDecision(decision);
+  };
+
+  const confirmModal = () => {
+    if (modalDecision === 'ROUVRIR') {
+      rouvrir();
+      return;
+    }
+    if (!motif.trim()) {
+      setError('Le motif est obligatoire.');
+      return;
+    }
+    valider(modalDecision, motif.trim());
+  };
+
+  const modalTitre = modalDecision === 'APPROUVER_ECART'
+    ? 'Approuver avec écart'
+    : modalDecision === 'REJETER'
+      ? 'Rejeter la journée'
+      : 'Rouvrir la journée';
+
+  return (
+    <div className="compta-card compta-detail-card">
+      <div className="compta-head-row">
+        <div>
+          <h2 style={{ margin: 0 }}>
+            {superviseurNom || 'Superviseur'} — {fmtDateJour(dateJour)}
+          </h2>
+          <p className="compta-hint" style={{ margin: '4px 0 0' }}>
+            Détail de la journée et opérations espèces VALIDE.
+          </p>
+        </div>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
+          Fermer
+        </button>
+      </div>
+
+      {error && <div className="compta-error">{error}</div>}
+      {success && <div className="compta-success">{success}</div>}
+      {queryError && <div className="compta-error">{apiError(queryError)}</div>}
+
+      {isLoading ? (
+        <div className="compta-muted">Chargement du détail…</div>
+      ) : !data ? (
+        <div className="compta-muted">Détail indisponible.</div>
+      ) : (
+        <>
+          <div className="compta-grid">
+            <Stat label="Opérations" value={data.nb_operations} />
+            <Stat
+              label="Total rentrées"
+              value={fmtMontant(data.total_rentrees)}
+              tone="vert"
+            />
+            <Stat
+              label="Total sorties"
+              value={fmtMontant(data.total_sorties)}
+              tone="rouge"
+            />
+            <Stat
+              label="Solde espèces"
+              value={fmtMontant(data.solde_especes)}
+              tone="orange"
+            />
+            <Stat
+              label="Solde déclaré"
+              value={
+                data.solde_declare === null || data.solde_declare === undefined
+                  ? '—'
+                  : fmtMontant(data.solde_declare)
+              }
+            />
+            <Stat
+              label="Écart"
+              value={
+                data.ecart === null || data.ecart === undefined
+                  ? '—'
+                  : fmtMontant(data.ecart)
+              }
+              tone={
+                ecartZero
+                  ? 'vert'
+                  : (data.ecart === null || data.ecart === undefined ? '' : 'rouge')
+              }
+            />
+          </div>
+
+          <div className="compta-detail-status">
+            <span
+              className={`compta-badge ${
+                JOURNEE_STATUT_CLASSES[data.statut] || 'compta-badge-gris'
+              }`}
+            >
+              {JOURNEE_STATUT_LABELS[data.statut] || data.statut}
+            </span>
+            {data.motif && (
+              <span className="compta-muted">Motif : {data.motif}</span>
+            )}
+            {data.valide_par_nom && (
+              <span className="compta-muted">
+                Validée par {data.valide_par_nom}
+                {data.date_validation ? ` · ${fmtDate(data.date_validation)}` : ''}
+              </span>
+            )}
+          </div>
+
+          {!locked && (
+            <div className="compta-actions" style={{ marginTop: 0 }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!ecartZero || saving}
+                title={!ecartZero ? 'Actif uniquement si l’écart est nul' : undefined}
+                onClick={() => valider('APPROUVER', null)}
+              >
+                Approuver
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={saving}
+                onClick={() => openModal('APPROUVER_ECART')}
+              >
+                Approuver avec écart
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={saving}
+                onClick={() => openModal('REJETER')}
+              >
+                Rejeter
+              </button>
+            </div>
+          )}
+
+          {locked && isAdmin && (
+            <div className="compta-actions" style={{ marginTop: 0 }}>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={saving}
+                onClick={() => openModal('ROUVRIR')}
+              >
+                Rouvrir la journée
+              </button>
+            </div>
+          )}
+          {locked && !isAdmin && (
+            <div className="compta-hint">
+              Journée verrouillée : seul un administrateur peut la rouvrir.
+            </div>
+          )}
+
+          <h3 style={{ marginTop: 18 }}>Opérations espèces VALIDE du jour</h3>
+          {(data.especes || []).length === 0 ? (
+            <div className="compta-muted">Aucune opération VALIDE ce jour.</div>
+          ) : (
+            <div className="table-wrapper">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Type</th>
+                    <th>PDV</th>
+                    <th>Montant</th>
+                    <th>Mode</th>
+                    <th>N° reçu</th>
+                    <th>Auteur</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(data.especes || []).map((op) => (
+                    <tr key={op.id}>
+                      <td>
+                        <span
+                          className={`compta-badge ${
+                            op.type === 'RENTREE'
+                              ? 'compta-badge-vert'
+                              : 'compta-badge-rouge'
+                          }`}
+                        >
+                          {ESPECE_TYPE_LABELS[op.type] || op.type}
+                        </span>
+                      </td>
+                      <td>
+                        <div className="compta-pdv-cell">
+                          <span className="num">{op.pdv_numero || '—'}</span>
+                          <span className="nom">{op.pdv_nom || '—'}</span>
+                        </div>
+                      </td>
+                      <td
+                        className="compta-montant"
+                        style={{ fontWeight: 700, whiteSpace: 'nowrap' }}
+                      >
+                        {fmtMontant(op.montant)}
+                      </td>
+                      <td style={{ whiteSpace: 'nowrap' }}>
+                        {ESPECE_MODE_LABELS[op.mode] || op.mode}
+                        {op.mode === 'BANQUE' && op.nom_banque ? (
+                          <div className="compta-hint" style={{ margin: 0 }}>
+                            {op.nom_banque}
+                          </div>
+                        ) : null}
+                        {op.mode === 'CHEQUE' && op.num_cheque ? (
+                          <div className="compta-hint" style={{ margin: 0 }}>
+                            N° {op.num_cheque}
+                          </div>
+                        ) : null}
+                      </td>
+                      <td style={{ whiteSpace: 'nowrap' }}>{op.num_recu || '—'}</td>
+                      <td style={{ whiteSpace: 'nowrap' }}>{op.auteur_nom || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <h3 style={{ marginTop: 18 }}>Totaux par mode</h3>
+          <div className="table-wrapper">
+            <table>
+              <thead>
+                <tr>
+                  <th>Mode</th>
+                  <th>Rentrées</th>
+                  <th>Sorties</th>
+                  <th>Solde</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(data.par_mode || data.totaux_par_mode || []).map((m) => (
+                  <tr key={m.mode}>
+                    <td>{ESPECE_MODE_LABELS[m.mode] || m.mode}</td>
+                    <td className="compta-montant">{fmtMontant(m.rentrees)}</td>
+                    <td className="compta-montant">{fmtMontant(m.sorties)}</td>
+                    <td className="compta-montant" style={{ fontWeight: 700 }}>
+                      {fmtMontant(m.montant)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <h3 style={{ marginTop: 18 }}>Historique des validations</h3>
+          {(data.journal || []).length === 0 ? (
+            <div className="compta-muted">Aucune action enregistrée.</div>
+          ) : (
+            <div className="compta-audit-list">
+              {(data.journal || []).map((h) => {
+                const motifAudit = h.nouvelle_valeur?.motif
+                  || h.nouvelle_valeur?.motif_rouverture;
+                const rejet = h.action === 'VALIDATE'
+                  && h.nouvelle_valeur?.statut === 'REJETEE';
+                return (
+                  <div key={h.id} className="compta-audit-item">
+                    <div className="compta-audit-head">
+                      <span
+                        className={`compta-badge ${
+                          rejet ? 'compta-badge-rouge' : 'compta-badge-orange'
+                        }`}
+                      >
+                        {JOURNEE_AUDIT_LABELS[h.action] || h.action}
+                      </span>
+                      <span style={{ whiteSpace: 'nowrap' }}>
+                        {fmtDate(h.created_at)}
+                      </span>
+                      <span>{h.auteur_nom || '—'}</span>
+                      {motifAudit && <span>Motif : {motifAudit}</span>}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </>
+      )}
+
+      {modalDecision && (
+        <div
+          className="compta-modal-overlay"
+          onClick={() => setModalDecision(null)}
+        >
+          <div
+            className="compta-modal narrow"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="compta-modal-head">
+              <div>
+                <h2>{modalTitre}</h2>
+                <p>Le motif est obligatoire et sera journalisé.</p>
+              </div>
+            </div>
+            <div className="compta-form-grid">
+              <div className="field" style={{ gridColumn: 'span 2' }}>
+                <label>Motif</label>
+                <textarea
+                  rows={3}
+                  value={motif}
+                  onChange={(e) => setMotif(e.target.value)}
+                  placeholder="Expliquez la décision…"
+                />
+              </div>
+            </div>
+            <div className="compta-actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={confirmModal}
+                disabled={saving}
+              >
+                {saving ? 'Enregistrement…' : 'Confirmer'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => setModalDecision(null)}
+                disabled={saving}
+              >
+                Annuler
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

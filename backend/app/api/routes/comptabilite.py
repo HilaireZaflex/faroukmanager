@@ -28,6 +28,7 @@ from app.models.comptabilite import (
     ComptaAudit,
     ComptaEspece,
     ComptaImport,
+    ComptaJournee,
     ComptaLigneUV,
     ComptaNumeroInconnu,
 )
@@ -74,13 +75,43 @@ def _require_scope(user: User) -> str:
     return role
 
 
+def _norm_name(value) -> str:
+    """Normalise un nom pour comparaison : minuscules, espaces réduits."""
+    return " ".join(str(value or "").strip().lower().split())
+
+
+def _name_variants(name) -> list:
+    """Variantes d'un nom complet : « prenom nom » et « nom prenom ».
+
+    Les PDV stockent le superviseur/gestionnaire sous forme de texte libre ; on
+    tolère donc les deux ordres pour éviter les ruptures de périmètre.
+    """
+    base = _norm_name(name)
+    if not base:
+        return []
+    variants = [base]
+    parts = base.split()
+    if len(parts) > 1:
+        rotation = " ".join([parts[-1]] + parts[:-1])
+        renverse = " ".join(reversed(parts))
+        for v in (rotation, renverse):
+            if v not in variants:
+                variants.append(v)
+    return variants
+
+
 def _name_eq(column, name: str):
     """Égalité insensible à la casse et aux espaces (noms de gestionnaire/superviseur)."""
-    return func.lower(func.trim(column)) == (name or "").strip().lower()
+    variants = _name_variants(name)
+    if not variants:
+        return func.lower(func.trim(column)) == ""
+    return or_(*[func.lower(func.trim(column)) == v for v in variants])
 
 
 def _same_name(value: Optional[str], name: Optional[str]) -> bool:
-    return (value or "").strip().lower() == (name or "").strip().lower()
+    a = set(_name_variants(value))
+    b = set(_name_variants(name))
+    return bool(a and b and (a & b))
 
 
 def _apply_pdv_scope(query, user: User, role: str):
@@ -1690,6 +1721,7 @@ class EspeceUpdateBody(BaseModel):
 @router.post("/especes")
 def creer_espece(
     body: EspeceCreateBody,
+    motif: Optional[str] = Query(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -1697,6 +1729,9 @@ def creer_espece(
     role = _require_scope(current_user)
     pdv = _get_pdv_autorise(db, body.pdv_id, current_user, role)
     date_op = _parse_date_operation(body.date)
+    override = _verifier_journee_verrouillee(
+        db, pdv, date_op, current_user, role, motif,
+    )
     champs = _valider_champs_espece(
         body.type, body.montant, body.mode,
         body.nom_banque, body.num_cheque, body.num_recu,
@@ -1718,6 +1753,9 @@ def creer_espece(
         _ajouter_audit(
             db, espece, "CREATE", current_user.id, None, _espece_snapshot(espece),
         )
+        _auditer_override_journee(
+            db, override, espece.id, "CREATE", current_user, now,
+        )
         db.commit()
         db.refresh(espece)
     except HTTPException:
@@ -1732,11 +1770,15 @@ def creer_espece(
 @router.post("/especes/{espece_id}/valider")
 def valider_espece(
     espece_id: int,
+    motif: Optional[str] = Query(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     role = _require_scope(current_user)
     espece, pdv = _charger_espece_autorisee(db, espece_id, current_user, role)
+    override = _verifier_journee_verrouillee(
+        db, pdv, espece.date, current_user, role, motif,
+    )
     if (
         espece.auteur_id != current_user.id
         and role not in FULL_ACCESS_ROLES
@@ -1763,6 +1805,9 @@ def valider_espece(
         _ajouter_audit(
             db, espece, "VALIDATE", current_user.id, ancienne, _espece_snapshot(espece),
         )
+        _auditer_override_journee(
+            db, override, espece.id, "VALIDATE", current_user, now,
+        )
         db.commit()
         db.refresh(espece)
     except HTTPException:
@@ -1779,11 +1824,15 @@ def valider_espece(
 def modifier_espece(
     espece_id: int,
     body: EspeceUpdateBody,
+    motif: Optional[str] = Query(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     role = _require_scope(current_user)
     espece, pdv = _charger_espece_autorisee(db, espece_id, current_user, role)
+    override_old = _verifier_journee_verrouillee(
+        db, pdv, espece.date, current_user, role, motif,
+    )
     now = datetime.utcnow()
     if now > _naive(espece.modifiable_jusqu_a):
         raise HTTPException(status_code=403, detail="Modification impossible après 7 jours")
@@ -1805,6 +1854,11 @@ def modifier_espece(
         _parse_date_operation(provided["date"])
         if "date" in provided else espece.date
     )
+    override_new = None
+    if new_pdv.id != pdv.id or new_date != espece.date:
+        override_new = _verifier_journee_verrouillee(
+            db, new_pdv, new_date, current_user, role, motif,
+        )
     raw_type = provided["type"] if "type" in provided else espece.type
     raw_montant = provided["montant"] if "montant" in provided else espece.montant
     raw_mode = provided["mode"] if "mode" in provided else espece.mode
@@ -1836,6 +1890,16 @@ def modifier_espece(
         _ajouter_audit(
             db, espece, "UPDATE", current_user.id, ancienne, _espece_snapshot(espece),
         )
+        _auditer_override_journee(
+            db, override_old, espece.id, "UPDATE", current_user, now,
+        )
+        if override_new is not None and (
+            override_old is None
+            or override_new["journee"].id != override_old["journee"].id
+        ):
+            _auditer_override_journee(
+                db, override_new, espece.id, "UPDATE", current_user, now,
+            )
         db.commit()
         db.refresh(espece)
     except HTTPException:
@@ -1851,12 +1915,16 @@ def modifier_espece(
 @router.delete("/especes/{espece_id}")
 def annuler_espece(
     espece_id: int,
+    motif: Optional[str] = Query(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """Annule logiquement l'opération (statut ANNULEE, aucune suppression physique)."""
     role = _require_scope(current_user)
     espece, pdv = _charger_espece_autorisee(db, espece_id, current_user, role)
+    override = _verifier_journee_verrouillee(
+        db, pdv, espece.date, current_user, role, motif,
+    )
     now = datetime.utcnow()
     if now > _naive(espece.modifiable_jusqu_a):
         raise HTTPException(status_code=403, detail="Suppression impossible après 7 jours")
@@ -1872,6 +1940,9 @@ def annuler_espece(
         db.flush()
         _ajouter_audit(
             db, espece, "CANCEL", current_user.id, ancienne, _espece_snapshot(espece),
+        )
+        _auditer_override_journee(
+            db, override, espece.id, "CANCEL", current_user, now,
         )
         db.commit()
         db.refresh(espece)
@@ -2149,3 +2220,1046 @@ def historique_espece(
         for audit, auteur in rows
     ]
     return {"count": len(items), "items": items}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Lot 3 — Journées superviseur, déclaration du solde et validation gestionnaire
+# ─────────────────────────────────────────────────────────────────────────────
+
+JOURNEE_STATUTS = ("EN_ATTENTE", "APPROUVEE", "APPROUVEE_ECART", "REJETEE")
+JOURNEE_VERROUILLE_STATUTS = ("APPROUVEE", "APPROUVEE_ECART")
+JOURNEE_AUDIT_TABLE = "compta_journees"
+JOURNEE_ROLES = {"gestionnaire", "superviseur", "admin", "manager", "rc"}
+JOURNEE_VALIDATION_ROLES = {"gestionnaire", "admin", "manager", "rc"}
+JOURNEE_FULL_ROLES = {"admin", "manager", "rc"}
+
+
+def _require_journee_scope(user: User) -> str:
+    """Rôles autorisés pour le Lot 3 (conformité et autres rôles refusés)."""
+    role = _role(user)
+    if role not in JOURNEE_ROLES:
+        raise HTTPException(
+            status_code=403,
+            detail="Validation des journées non autorisée pour ce rôle",
+        )
+    return role
+
+
+def _users_by_role(db: Session, role_name: str) -> list:
+    return [u for u in db.query(User).all() if _role(u) == role_name]
+
+
+def _resolve_user_by_role(db: Session, name: str, role_name: str, users=None):
+    """Retrouve un utilisateur d'un rôle donné à partir d'un nom libre."""
+    if not _norm_name(name):
+        return None
+    pool = users if users is not None else _users_by_role(db, role_name)
+    for u in pool:
+        if _same_name(_user_full_name(u), name):
+            return u
+    target = _norm_name(name)
+    for u in pool:
+        if _norm_name(u.nom) == target:
+            return u
+    return None
+
+
+def _resolve_superviseur(db: Session, name: str):
+    return _resolve_user_by_role(db, name, "superviseur")
+
+
+def _superviseur_dans_perimetre_gestionnaire(
+    db: Session, sup_id: Optional[int], sup_nom: Optional[str], gestionnaire: User,
+) -> bool:
+    if _norm_name(sup_nom):
+        exists = (
+            db.query(PDV.id)
+            .filter(
+                _name_eq(PDV.gestionnaire, _user_full_name(gestionnaire)),
+                _name_eq(PDV.superviseur, sup_nom),
+            )
+            .first()
+        )
+        if exists is not None:
+            return True
+    if sup_id is not None:
+        exists = (
+            db.query(ComptaJournee.id)
+            .filter(
+                ComptaJournee.superviseur_id == sup_id,
+                ComptaJournee.gestionnaire_id == gestionnaire.id,
+            )
+            .first()
+        )
+        if exists is not None:
+            return True
+    return False
+
+
+def _resolve_gestionnaire_id_pour_superviseur(
+    db: Session, sup_nom: Optional[str],
+) -> Optional[int]:
+    if not _norm_name(sup_nom):
+        return None
+    rows = (
+        db.query(PDV.gestionnaire)
+        .filter(
+            _name_eq(PDV.superviseur, sup_nom),
+            PDV.gestionnaire.isnot(None),
+        )
+        .distinct()
+        .all()
+    )
+    gestionnaires = _users_by_role(db, "gestionnaire")
+    for (nom_gest,) in rows:
+        if not _norm_name(nom_gest):
+            continue
+        user = _resolve_user_by_role(db, nom_gest, "gestionnaire", gestionnaires)
+        if user is not None:
+            return user.id
+    return None
+
+
+def _journee_pour_superviseur(
+    db: Session, sup_id: Optional[int], sup_nom: Optional[str], date_op: date_cls,
+) -> Optional[ComptaJournee]:
+    if sup_id is not None:
+        journee = (
+            db.query(ComptaJournee)
+            .filter(
+                ComptaJournee.superviseur_id == sup_id,
+                ComptaJournee.date == date_op,
+            )
+            .first()
+        )
+        if journee is not None:
+            return journee
+    if _norm_name(sup_nom):
+        return (
+            db.query(ComptaJournee)
+            .filter(
+                ComptaJournee.date == date_op,
+                _name_eq(ComptaJournee.superviseur_nom, sup_nom),
+            )
+            .first()
+        )
+    return None
+
+
+def _totaux_especes_superviseur(
+    db: Session, superviseur_nom: Optional[str], date_op: date_cls,
+) -> dict:
+    """Totaux des opérations espèces VALIDE du superviseur pour une date."""
+    empty = {
+        "nb_operations": 0,
+        "total_rentrees": 0,
+        "total_sorties": 0,
+        "solde_especes": 0,
+    }
+    if not _norm_name(superviseur_nom):
+        return empty
+    row = (
+        db.query(
+            func.count(ComptaEspece.id),
+            func.coalesce(func.sum(case(
+                (ComptaEspece.type == "RENTREE", ComptaEspece.montant), else_=0,
+            )), 0),
+            func.coalesce(func.sum(case(
+                (ComptaEspece.type == "SORTIE", ComptaEspece.montant), else_=0,
+            )), 0),
+        )
+        .join(PDV, PDV.id == ComptaEspece.pdv_id)
+        .filter(
+            ComptaEspece.date == date_op,
+            ComptaEspece.statut == "VALIDE",
+            _name_eq(PDV.superviseur, superviseur_nom),
+        )
+        .first()
+    )
+    nb = int(row[0] or 0) if row else 0
+    rentrees = int(row[1] or 0) if row else 0
+    sorties = int(row[2] or 0) if row else 0
+    return {
+        "nb_operations": nb,
+        "total_rentrees": rentrees,
+        "total_sorties": sorties,
+        "solde_especes": rentrees - sorties,
+    }
+
+
+def _par_mode_especes_superviseur(
+    db: Session, superviseur_nom: Optional[str], date_op: date_cls,
+) -> list:
+    par_mode = {m: {"rentrees": 0, "sorties": 0} for m in ESPECE_MODES}
+    if _norm_name(superviseur_nom):
+        rows = (
+            db.query(
+                ComptaEspece.mode,
+                func.coalesce(func.sum(case(
+                    (ComptaEspece.type == "RENTREE", ComptaEspece.montant), else_=0,
+                )), 0),
+                func.coalesce(func.sum(case(
+                    (ComptaEspece.type == "SORTIE", ComptaEspece.montant), else_=0,
+                )), 0),
+            )
+            .join(PDV, PDV.id == ComptaEspece.pdv_id)
+            .filter(
+                ComptaEspece.date == date_op,
+                ComptaEspece.statut == "VALIDE",
+                _name_eq(PDV.superviseur, superviseur_nom),
+            )
+            .group_by(ComptaEspece.mode)
+            .all()
+        )
+        for mode, rentrees, sorties in rows:
+            key = str(mode or "").upper()
+            par_mode[key] = {
+                "rentrees": int(rentrees or 0),
+                "sorties": int(sorties or 0),
+            }
+    return [
+        {
+            "mode": m,
+            "rentrees": vals["rentrees"],
+            "sorties": vals["sorties"],
+            "montant": vals["rentrees"] - vals["sorties"],
+        }
+        for m, vals in par_mode.items()
+    ]
+
+
+def _especes_valides_superviseur(
+    db: Session, superviseur_nom: Optional[str], date_op: date_cls,
+) -> list:
+    if not _norm_name(superviseur_nom):
+        return []
+    rows = (
+        db.query(ComptaEspece, PDV, User)
+        .join(PDV, PDV.id == ComptaEspece.pdv_id)
+        .outerjoin(User, User.id == ComptaEspece.auteur_id)
+        .filter(
+            ComptaEspece.date == date_op,
+            ComptaEspece.statut == "VALIDE",
+            _name_eq(PDV.superviseur, superviseur_nom),
+        )
+        .order_by(ComptaEspece.created_at.asc(), ComptaEspece.id.asc())
+        .all()
+    )
+    now = datetime.utcnow()
+    return [
+        _espece_item(espece, pdv_obj, auteur, now)
+        for espece, pdv_obj, auteur in rows
+    ]
+
+
+def _journee_snapshot(journee: Optional[ComptaJournee]) -> dict:
+    if journee is None:
+        return {}
+    return {
+        "id": journee.id,
+        "superviseur_id": journee.superviseur_id,
+        "superviseur_nom": journee.superviseur_nom,
+        "date": _iso(journee.date),
+        "solde_declare": (
+            int(journee.solde_declare)
+            if journee.solde_declare is not None else None
+        ),
+        "total_rentrees": int(journee.total_rentrees or 0),
+        "total_sorties": int(journee.total_sorties or 0),
+        "solde_especes": int(journee.solde_especes or 0),
+        "nb_operations": int(journee.nb_operations or 0),
+        "ecart": int(journee.ecart) if journee.ecart is not None else None,
+        "statut": journee.statut,
+        "motif": journee.motif,
+        "gestionnaire_id": journee.gestionnaire_id,
+        "valide_par_id": journee.valide_par_id,
+        "date_validation": _iso(journee.date_validation),
+        "created_at": _iso(journee.created_at),
+        "updated_at": _iso(journee.updated_at),
+    }
+
+
+def _auditer_journee(
+    db: Session,
+    journee: ComptaJournee,
+    action: str,
+    auteur_id: Optional[int],
+    ancienne,
+    nouvelle,
+) -> None:
+    db.add(ComptaAudit(
+        table_nom=JOURNEE_AUDIT_TABLE,
+        enregistrement_id=journee.id,
+        action=action,
+        ancienne_valeur=ancienne,
+        nouvelle_valeur=nouvelle,
+        auteur_id=auteur_id,
+        created_at=datetime.utcnow(),
+    ))
+
+
+def _journee_item(
+    journee: Optional[ComptaJournee],
+    superviseur_id: Optional[int],
+    superviseur_nom: Optional[str],
+    date_op: date_cls,
+    totaux: dict,
+    valide_par_nom: Optional[str] = None,
+) -> dict:
+    solde_declare = None
+    if journee is not None and journee.solde_declare is not None:
+        solde_declare = int(journee.solde_declare)
+    solde_especes = int(totaux.get("solde_especes", 0))
+    ecart = (solde_especes - solde_declare) if solde_declare is not None else None
+    return {
+        "id": journee.id if journee is not None else None,
+        "superviseur_id": (
+            superviseur_id if superviseur_id is not None
+            else (journee.superviseur_id if journee is not None else None)
+        ),
+        "superviseur_nom": (
+            superviseur_nom
+            or (journee.superviseur_nom if journee is not None else None)
+        ),
+        "date": date_op.isoformat(),
+        "nb_operations": int(totaux.get("nb_operations", 0)),
+        "total_rentrees": int(totaux.get("total_rentrees", 0)),
+        "total_sorties": int(totaux.get("total_sorties", 0)),
+        "solde_especes": solde_especes,
+        "solde_declare": solde_declare,
+        "ecart": ecart,
+        "statut": journee.statut if journee is not None else "EN_ATTENTE",
+        "motif": journee.motif if journee is not None else None,
+        "gestionnaire_id": journee.gestionnaire_id if journee is not None else None,
+        "valide_par_id": journee.valide_par_id if journee is not None else None,
+        "valide_par_nom": valide_par_nom,
+        "date_validation": (
+            _iso(journee.date_validation)
+            if journee is not None and journee.date_validation is not None else None
+        ),
+        "created_at": (
+            _iso(journee.created_at)
+            if journee is not None and journee.created_at is not None else None
+        ),
+        "updated_at": (
+            _iso(journee.updated_at)
+            if journee is not None and journee.updated_at is not None else None
+        ),
+    }
+
+
+def _journal_journee(db: Session, journee_id: Optional[int]) -> list:
+    if journee_id is None:
+        return []
+    rows = (
+        db.query(ComptaAudit, User)
+        .outerjoin(User, User.id == ComptaAudit.auteur_id)
+        .filter(
+            ComptaAudit.table_nom == JOURNEE_AUDIT_TABLE,
+            ComptaAudit.enregistrement_id == journee_id,
+        )
+        .order_by(ComptaAudit.created_at.desc(), ComptaAudit.id.desc())
+        .all()
+    )
+    return [
+        {
+            "id": audit.id,
+            "table_nom": audit.table_nom,
+            "enregistrement_id": audit.enregistrement_id,
+            "action": audit.action,
+            "ancienne_valeur": audit.ancienne_valeur,
+            "nouvelle_valeur": audit.nouvelle_valeur,
+            "auteur_id": audit.auteur_id,
+            "auteur_nom": _display_user(auteur),
+            "created_at": _iso(audit.created_at),
+        }
+        for audit, auteur in rows
+    ]
+
+
+def _journee_verrouillee_pour_pdv(
+    db: Session, pdv: Optional[PDV], date_op: date_cls,
+) -> Optional[ComptaJournee]:
+    if pdv is None:
+        return None
+    nom = (pdv.superviseur or "").strip()
+    if not nom:
+        return None
+    sup = _resolve_superviseur(db, nom)
+    journee = _journee_pour_superviseur(
+        db, sup.id if sup is not None else None, nom, date_op,
+    )
+    if journee is not None and journee.statut in JOURNEE_VERROUILLE_STATUTS:
+        return journee
+    return None
+
+
+def _verifier_journee_verrouillee(
+    db: Session,
+    pdv: Optional[PDV],
+    date_op: date_cls,
+    user: User,
+    role: str,
+    motif: Optional[str],
+):
+    """Retourne l'override admin éventuel, ou lève 403 si la journée est verrouillée."""
+    journee = _journee_verrouillee_pour_pdv(db, pdv, date_op)
+    if journee is None:
+        return None
+    est_admin = role == "admin" or _role(user) == "admin"
+    if est_admin:
+        motif_clean = str(motif or "").strip()
+        if not motif_clean:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Motif obligatoire (paramètre motif) pour intervenir sur une "
+                    "journée approuvée en tant qu'administrateur."
+                ),
+            )
+        return {"journee": journee, "motif": motif_clean}
+    raise HTTPException(
+        status_code=403,
+        detail=(
+            f"Journée du {date_op.isoformat()} approuvée et verrouillée : "
+            "modification des opérations espèces impossible. "
+            "Seul un administrateur peut intervenir (avec un motif)."
+        ),
+    )
+
+
+def _auditer_override_journee(
+    db: Session,
+    override,
+    espece_id: int,
+    operation: str,
+    user: User,
+    now: datetime,
+) -> None:
+    if not override:
+        return
+    journee = override["journee"]
+    motif = override["motif"]
+    ancienne = {
+        "journee_id": journee.id,
+        "journee_date": _iso(journee.date),
+        "journee_statut": journee.statut,
+        "operation": operation,
+        "espece_id": espece_id,
+    }
+    nouvelle = {"motif": motif, "operation": operation, "espece_id": espece_id}
+    db.add(ComptaAudit(
+        table_nom=ESPECE_AUDIT_TABLE,
+        enregistrement_id=espece_id,
+        action="ADMIN_OVERRIDE",
+        ancienne_valeur=ancienne,
+        nouvelle_valeur=nouvelle,
+        auteur_id=user.id,
+        created_at=now,
+    ))
+    db.add(ComptaAudit(
+        table_nom=JOURNEE_AUDIT_TABLE,
+        enregistrement_id=journee.id,
+        action="ADMIN_OVERRIDE",
+        ancienne_valeur=ancienne,
+        nouvelle_valeur=nouvelle,
+        auteur_id=user.id,
+        created_at=now,
+    ))
+    # La journée approuvée reste verrouillée, mais ses totaux suivent l'opération
+    # exceptionnelle autorisée par l'admin.
+    totaux = _totaux_especes_superviseur(db, journee.superviseur_nom, journee.date)
+    journee.total_rentrees = totaux["total_rentrees"]
+    journee.total_sorties = totaux["total_sorties"]
+    journee.solde_especes = totaux["solde_especes"]
+    journee.nb_operations = totaux["nb_operations"]
+    if journee.solde_declare is not None:
+        journee.ecart = totaux["solde_especes"] - int(journee.solde_declare)
+    else:
+        journee.ecart = None
+    journee.updated_at = now
+
+
+class JourneeDeclareBody(BaseModel):
+    date: str
+    solde_declare: int
+    superviseur_id: Optional[int] = None
+
+
+class JourneeValiderBody(BaseModel):
+    decision: str
+    motif: Optional[str] = None
+
+
+class JourneeMotifBody(BaseModel):
+    motif: Optional[str] = None
+
+
+@router.post("/journees/declarer")
+def declarer_journee(
+    body: JourneeDeclareBody,
+    superviseur_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Déclare / corrige le solde de fin de journée du superviseur (upsert)."""
+    role = _require_journee_scope(current_user)
+    date_op = _parse_date_operation(body.date)
+    target_sup_id = (
+        body.superviseur_id if body.superviseur_id is not None else superviseur_id
+    )
+    if isinstance(body.solde_declare, bool):
+        raise HTTPException(status_code=400, detail="solde_declare invalide")
+    try:
+        solde = int(body.solde_declare)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="solde_declare invalide")
+    if solde < 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Le solde déclaré doit être supérieur ou égal à 0",
+        )
+
+    if role == "superviseur":
+        if target_sup_id is not None and int(target_sup_id) != current_user.id:
+            raise HTTPException(
+                status_code=403,
+                detail="Un superviseur ne peut déclarer que son propre solde",
+            )
+        target = current_user
+    elif role in JOURNEE_FULL_ROLES:
+        if target_sup_id is None:
+            raise HTTPException(
+                status_code=400,
+                detail="superviseur_id est obligatoire pour déclarer le solde d'un superviseur",
+            )
+        target = db.query(User).filter(User.id == int(target_sup_id)).first()
+        if target is None:
+            raise HTTPException(status_code=404, detail="Superviseur introuvable")
+        if _role(target) != "superviseur":
+            raise HTTPException(
+                status_code=400,
+                detail="L'utilisateur ciblé n'est pas un superviseur",
+            )
+    else:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Seul le superviseur (ou un administrateur pour lui) peut déclarer "
+                "son solde du jour"
+            ),
+        )
+
+    sup_nom = _user_full_name(target) or (target.nom or "")
+    if not _norm_name(sup_nom):
+        raise HTTPException(status_code=400, detail="Nom du superviseur introuvable")
+
+    journee = (
+        db.query(ComptaJournee)
+        .filter(
+            ComptaJournee.superviseur_id == target.id,
+            ComptaJournee.date == date_op,
+        )
+        .first()
+    )
+    now = datetime.utcnow()
+    ancienne = _journee_snapshot(journee)
+    action = "UPDATE"
+    if journee is None:
+        action = "CREATE"
+        journee = ComptaJournee(
+            superviseur_id=target.id,
+            superviseur_nom=sup_nom,
+            date=date_op,
+            solde_declare=solde,
+            statut="EN_ATTENTE",
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(journee)
+    else:
+        if journee.statut in JOURNEE_VERROUILLE_STATUTS:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Journée approuvée et verrouillée : un administrateur doit la "
+                    "rouvrir avant toute modification du solde déclaré."
+                ),
+            )
+        if journee.statut == "REJETEE":
+            journee.statut = "EN_ATTENTE"
+            journee.motif = None
+            journee.valide_par_id = None
+            journee.date_validation = None
+        journee.superviseur_nom = sup_nom
+        journee.solde_declare = solde
+
+    totaux = _totaux_especes_superviseur(db, sup_nom, date_op)
+    journee.total_rentrees = totaux["total_rentrees"]
+    journee.total_sorties = totaux["total_sorties"]
+    journee.solde_especes = totaux["solde_especes"]
+    journee.nb_operations = totaux["nb_operations"]
+    journee.ecart = totaux["solde_especes"] - solde
+    if journee.gestionnaire_id is None:
+        journee.gestionnaire_id = _resolve_gestionnaire_id_pour_superviseur(db, sup_nom)
+    journee.updated_at = now
+
+    try:
+        db.flush()
+        _auditer_journee(
+            db, journee, action, current_user.id, ancienne, _journee_snapshot(journee),
+        )
+        db.commit()
+        db.refresh(journee)
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=500, detail=f"Déclaration du solde impossible : {exc}",
+        )
+    return _journee_item(
+        journee, target.id, journee.superviseur_nom, date_op, totaux,
+    )
+
+
+@router.get("/journees")
+def lister_journees(
+    date: Optional[str] = Query(None),
+    gestionnaire: Optional[str] = Query(None),
+    statut: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    role = _require_journee_scope(current_user)
+    if date is not None and str(date).strip():
+        date_op = _parse_date_operation(date)
+    else:
+        date_op = date_cls.today()
+
+    all_users = db.query(User).all()
+    users_by_id = {u.id: u for u in all_users}
+    superviseur_users = [u for u in all_users if _role(u) == "superviseur"]
+
+    # Clé -> {id, nom}. La clé "nom" sert aux superviseurs sans compte utilisateur.
+    superviseurs = {}
+
+    def _add_sup(sup_id, sup_nom):
+        if sup_id is not None:
+            user = users_by_id.get(int(sup_id))
+            nom = _user_full_name(user) if user is not None else sup_nom
+            superviseurs[("id", int(sup_id))] = {
+                "id": int(sup_id),
+                "nom": nom or sup_nom,
+            }
+        elif _norm_name(sup_nom):
+            key = ("nom", _norm_name(sup_nom))
+            if key not in superviseurs:
+                superviseurs[key] = {"id": None, "nom": str(sup_nom).strip()}
+
+    if role == "superviseur":
+        _add_sup(current_user.id, _user_full_name(current_user))
+    elif role == "gestionnaire":
+        noms = [
+            r[0] for r in (
+                db.query(PDV.superviseur)
+                .filter(
+                    _name_eq(PDV.gestionnaire, _user_full_name(current_user)),
+                    PDV.superviseur.isnot(None),
+                    func.trim(PDV.superviseur) != "",
+                )
+                .distinct()
+                .all()
+            )
+        ]
+        for nom in noms:
+            sup = _resolve_user_by_role(
+                db, nom, "superviseur", superviseur_users,
+            )
+            if sup is not None:
+                _add_sup(sup.id, _user_full_name(sup))
+            else:
+                _add_sup(None, nom)
+        for j in (
+            db.query(ComptaJournee)
+            .filter(
+                ComptaJournee.date == date_op,
+                ComptaJournee.gestionnaire_id == current_user.id,
+            )
+            .all()
+        ):
+            _add_sup(j.superviseur_id, j.superviseur_nom)
+    else:  # admin / manager / rc : tout le réseau
+        for u in superviseur_users:
+            _add_sup(u.id, _user_full_name(u))
+        for j in (
+            db.query(ComptaJournee)
+            .filter(ComptaJournee.date == date_op)
+            .all()
+        ):
+            _add_sup(j.superviseur_id, j.superviseur_nom)
+
+    filtre_gest = _norm_name(gestionnaire) if gestionnaire else ""
+    if filtre_gest and filtre_gest.isdigit():
+        gu = users_by_id.get(int(filtre_gest))
+        if gu is not None:
+            filtre_gest = _norm_name(_user_full_name(gu))
+    if filtre_gest:
+        allowed_names = set()
+        for nom_pdv, gest_pdv in (
+            db.query(PDV.superviseur, PDV.gestionnaire)
+            .filter(PDV.superviseur.isnot(None))
+            .all()
+        ):
+            gest_norm = _norm_name(gest_pdv)
+            if not gest_norm:
+                continue
+            if (
+                filtre_gest in _name_variants(gest_pdv)
+                or filtre_gest in gest_norm
+            ):
+                allowed_names.add(_norm_name(nom_pdv))
+        superviseurs = {
+            k: v for k, v in superviseurs.items()
+            if _norm_name(v["nom"]) in allowed_names
+        }
+
+    statut_f = _norm_name(statut).upper() if statut else ""
+    if statut_f:
+        statut_ascii = (
+            unicodedata.normalize("NFKD", statut_f)
+            .encode("ascii", "ignore")
+            .decode("ascii")
+        )
+        if statut_ascii in ("TOUTES", "TOUS", "ALL"):
+            allowed_statuts = None
+        elif statut_ascii == "APPROUVEES":
+            allowed_statuts = {"APPROUVEE", "APPROUVEE_ECART"}
+        elif statut_ascii == "REJETEES":
+            allowed_statuts = {"REJETEE"}
+        elif statut_ascii in JOURNEE_STATUTS:
+            allowed_statuts = {statut_ascii}
+        else:
+            raise HTTPException(status_code=400, detail="statut invalide")
+    else:
+        allowed_statuts = None
+
+    items = []
+    for sup in superviseurs.values():
+        sid = sup["id"]
+        nom = sup["nom"]
+        journee = _journee_pour_superviseur(db, sid, nom, date_op)
+        nom_effectif = nom or (
+            journee.superviseur_nom if journee is not None else None
+        )
+        totaux = _totaux_especes_superviseur(db, nom_effectif, date_op)
+        valide_par_nom = None
+        if journee is not None and journee.valide_par_id is not None:
+            vu = users_by_id.get(journee.valide_par_id)
+            valide_par_nom = _display_user(vu) if vu is not None else None
+        item = _journee_item(
+            journee, sid, nom_effectif, date_op, totaux, valide_par_nom,
+        )
+        if allowed_statuts is not None and item["statut"] not in allowed_statuts:
+            continue
+        items.append(item)
+
+    items.sort(key=lambda it: _norm_name(it.get("superviseur_nom")))
+    return {"date": date_op.isoformat(), "count": len(items), "items": items}
+
+
+@router.get("/journees/{superviseur_id}/{date}")
+def detail_journee(
+    superviseur_id: int,
+    date: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    role = _require_journee_scope(current_user)
+    date_op = _parse_date_operation(date)
+    target = db.query(User).filter(User.id == superviseur_id).first()
+    if target is None:
+        raise HTTPException(status_code=404, detail="Superviseur introuvable")
+    if role == "superviseur":
+        if target.id != current_user.id:
+            raise HTTPException(
+                status_code=403,
+                detail="Un superviseur ne peut consulter que sa propre journée",
+            )
+    elif role == "gestionnaire":
+        if not _superviseur_dans_perimetre_gestionnaire(
+            db, target.id, _user_full_name(target), current_user,
+        ):
+            raise HTTPException(
+                status_code=403, detail="Superviseur hors de votre périmètre",
+            )
+
+    journee = _journee_pour_superviseur(
+        db, target.id, _user_full_name(target), date_op,
+    )
+    nom_effectif = (
+        journee.superviseur_nom
+        if journee is not None and journee.superviseur_nom
+        else (_user_full_name(target) or target.nom)
+    )
+    totaux = _totaux_especes_superviseur(db, nom_effectif, date_op)
+    par_mode = _par_mode_especes_superviseur(db, nom_effectif, date_op)
+    valide_par_nom = None
+    if journee is not None and journee.valide_par_id is not None:
+        vu = db.query(User).filter(User.id == journee.valide_par_id).first()
+        valide_par_nom = _display_user(vu)
+    header = _journee_item(
+        journee, target.id, nom_effectif, date_op, totaux, valide_par_nom,
+    )
+    especes = _especes_valides_superviseur(db, nom_effectif, date_op)
+    journal = _journal_journee(
+        db, journee.id if journee is not None else None,
+    )
+    return {
+        **header,
+        "especes": especes,
+        "par_mode": par_mode,
+        "totaux_par_mode": par_mode,
+        "totaux": totaux,
+        "journal": journal,
+    }
+
+
+@router.post("/journees/{superviseur_id}/{date}/valider")
+def valider_journee(
+    superviseur_id: int,
+    date: str,
+    body: JourneeValiderBody,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    role = _require_journee_scope(current_user)
+    if role not in JOURNEE_VALIDATION_ROLES:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Validation réservée au gestionnaire (son périmètre), à un "
+                "administrateur, un manager ou un rc"
+            ),
+        )
+    date_op = _parse_date_operation(date)
+    target = db.query(User).filter(User.id == superviseur_id).first()
+    if target is None:
+        raise HTTPException(status_code=404, detail="Superviseur introuvable")
+    if role == "gestionnaire" and not _superviseur_dans_perimetre_gestionnaire(
+        db, target.id, _user_full_name(target), current_user,
+    ):
+        raise HTTPException(
+            status_code=403, detail="Superviseur hors de votre périmètre",
+        )
+
+    decision = str(body.decision or "").strip().upper()
+    if decision not in ("APPROUVER", "APPROUVER_ECART", "REJETER"):
+        raise HTTPException(
+            status_code=400,
+            detail="decision invalide : APPROUVER, APPROUVER_ECART ou REJETER attendu",
+        )
+    motif = str(body.motif).strip() if body.motif is not None else ""
+
+    sup_nom = _user_full_name(target) or (target.nom or "")
+    journee = (
+        db.query(ComptaJournee)
+        .filter(
+            ComptaJournee.superviseur_id == target.id,
+            ComptaJournee.date == date_op,
+        )
+        .first()
+    )
+    if journee is not None and journee.statut in JOURNEE_VERROUILLE_STATUTS:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Journée déjà approuvée et verrouillée : seul un administrateur "
+                "peut la rouvrir."
+            ),
+        )
+
+    nom_effectif = (
+        journee.superviseur_nom
+        if journee is not None and journee.superviseur_nom else sup_nom
+    )
+    totaux = _totaux_especes_superviseur(db, nom_effectif, date_op)
+    solde_declare = None
+    if journee is not None and journee.solde_declare is not None:
+        solde_declare = int(journee.solde_declare)
+    ecart = (
+        totaux["solde_especes"] - solde_declare
+        if solde_declare is not None else None
+    )
+
+    if decision == "APPROUVER":
+        if ecart is None:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Impossible d'approuver : aucun solde déclaré pour cette "
+                    "journée (écart non calculable)."
+                ),
+            )
+        if ecart != 0:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Impossible d'approuver : écart non nul ({ecart} FCFA). "
+                    "Utilisez APPROUVER_ECART avec un motif, ou REJETER."
+                ),
+            )
+        nouveau_statut = "APPROUVEE"
+        nouveau_motif = None
+    elif decision == "APPROUVER_ECART":
+        if not motif:
+            raise HTTPException(
+                status_code=400,
+                detail="Motif obligatoire pour approuver avec écart",
+            )
+        nouveau_statut = "APPROUVEE_ECART"
+        nouveau_motif = motif
+    else:
+        if not motif:
+            raise HTTPException(
+                status_code=400,
+                detail="Motif obligatoire pour rejeter la journée",
+            )
+        nouveau_statut = "REJETEE"
+        nouveau_motif = motif
+
+    now = datetime.utcnow()
+    created = False
+    if journee is None:
+        created = True
+        journee = ComptaJournee(
+            superviseur_id=target.id,
+            superviseur_nom=nom_effectif,
+            date=date_op,
+            solde_declare=None,
+            statut="EN_ATTENTE",
+            gestionnaire_id=_resolve_gestionnaire_id_pour_superviseur(
+                db, nom_effectif,
+            ),
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(journee)
+        ancienne = None
+    else:
+        ancienne = _journee_snapshot(journee)
+
+    journee.total_rentrees = totaux["total_rentrees"]
+    journee.total_sorties = totaux["total_sorties"]
+    journee.solde_especes = totaux["solde_especes"]
+    journee.nb_operations = totaux["nb_operations"]
+    journee.ecart = ecart
+    journee.statut = nouveau_statut
+    journee.motif = nouveau_motif
+    journee.valide_par_id = current_user.id
+    journee.date_validation = now
+    journee.updated_at = now
+    if role == "gestionnaire":
+        journee.gestionnaire_id = current_user.id
+
+    try:
+        db.flush()
+        _auditer_journee(
+            db, journee, "VALIDATE", current_user.id,
+            ancienne, _journee_snapshot(journee),
+        )
+        db.commit()
+        db.refresh(journee)
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=500, detail=f"Validation de la journée impossible : {exc}",
+        )
+    return _journee_item(
+        journee, target.id, nom_effectif, date_op, totaux,
+        _display_user(current_user),
+    )
+
+
+@router.post("/journees/{superviseur_id}/{date}/rouvrir")
+def rouvrir_journee(
+    superviseur_id: int,
+    date: str,
+    body: Optional[JourneeMotifBody] = None,
+    motif: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    role = _require_journee_scope(current_user)
+    if role != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="Seul un administrateur peut rouvrir une journée approuvée",
+        )
+    motif_val = ""
+    if body is not None and body.motif is not None:
+        motif_val = str(body.motif).strip()
+    if not motif_val and motif is not None:
+        motif_val = str(motif).strip()
+    if not motif_val:
+        raise HTTPException(
+            status_code=400,
+            detail="Motif obligatoire pour rouvrir une journée",
+        )
+    date_op = _parse_date_operation(date)
+    target = db.query(User).filter(User.id == superviseur_id).first()
+    if target is None:
+        raise HTTPException(status_code=404, detail="Superviseur introuvable")
+    journee = (
+        db.query(ComptaJournee)
+        .filter(
+            ComptaJournee.superviseur_id == target.id,
+            ComptaJournee.date == date_op,
+        )
+        .first()
+    )
+    if journee is None:
+        raise HTTPException(status_code=404, detail="Journée introuvable")
+
+    now = datetime.utcnow()
+    ancienne = _journee_snapshot(journee)
+    nom_effectif = journee.superviseur_nom or _user_full_name(target)
+    totaux = _totaux_especes_superviseur(db, nom_effectif, date_op)
+    journee.total_rentrees = totaux["total_rentrees"]
+    journee.total_sorties = totaux["total_sorties"]
+    journee.solde_especes = totaux["solde_especes"]
+    journee.nb_operations = totaux["nb_operations"]
+    if journee.solde_declare is not None:
+        journee.ecart = totaux["solde_especes"] - int(journee.solde_declare)
+    else:
+        journee.ecart = None
+    journee.statut = "EN_ATTENTE"
+    journee.motif = None
+    journee.valide_par_id = None
+    journee.date_validation = None
+    journee.updated_at = now
+
+    try:
+        db.flush()
+        nouvelle = _journee_snapshot(journee)
+        nouvelle["motif_rouverture"] = motif_val
+        _auditer_journee(
+            db, journee, "REOPEN", current_user.id, ancienne, nouvelle,
+        )
+        db.commit()
+        db.refresh(journee)
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=500, detail=f"Réouverture de la journée impossible : {exc}",
+        )
+    return _journee_item(
+        journee, target.id, nom_effectif, date_op, totaux,
+    )

@@ -531,3 +531,126 @@
   font-size: 10.5px;
   line-height: 1.4;
 }
+
+/* ── Lot 3 : validation des journées superviseurs ─────────────────────────── */
+
+.compta-validation-layout {
+  display: flex;
+  flex-direction: column;
+}
+
+.compta-declare-card {
+  border-color: rgba(255, 105, 0, 0.35);
+}
+
+.compta-journees-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.compta-journee-card {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 14px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+  cursor: pointer;
+  font-family: inherit;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.compta-journee-card:hover:not(:disabled) {
+  border-color: rgba(255, 105, 0, 0.55);
+  background: rgba(255, 105, 0, 0.06);
+}
+
+.compta-journee-card.selected {
+  border-color: #FF6900;
+  background: rgba(255, 105, 0, 0.10);
+}
+
+.compta-journee-card:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.compta-journee-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.compta-journee-head .nom {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.compta-journee-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+}
+
+.compta-journee-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.compta-journee-grid .label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.compta-journee-grid .value {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.compta-journee-grid .value.vert { color: #00d68f; }
+.compta-journee-grid .value.rouge { color: #ff4757; }
+.compta-journee-grid .value.orange { color: #FF6900; }
+
+.compta-detail-card {
+  border-color: rgba(255, 105, 0, 0.35);
+}
+
+.compta-detail-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.compta-form-grid .field textarea {
+  width: 100%;
+  min-height: 72px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  resize: vertical;
+}
+
+.compta-form-grid .field textarea:focus {
+  outline: none;
+  border-color: #FF6900;
+}
