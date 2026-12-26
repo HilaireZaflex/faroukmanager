@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { useQuery } from 'react-query';
+import { useQuery, useQueryClient } from 'react-query';
 import * as XLSX from 'xlsx';
 import api from '../services/api';
 import useAuthStore from '../store/authStore';
@@ -148,12 +148,51 @@ const apiError = (err) => {
   return String(detail);
 };
 
-function Stat({ label, value, tone, sub }) {
+const STAT_ICONS = {
+  rouge: '⚠️',
+  vert: '✅',
+  orange: '💰',
+  bleu: 'ℹ️',
+};
+
+function Stat({ label, value, tone, sub, icon }) {
+  const icone = icon || STAT_ICONS[tone] || '📊';
   return (
-    <div className="compta-stat">
-      <span className="label">{label}</span>
+    <div className={`compta-stat${tone ? ` tone-${tone}` : ''}`}>
+      <div className="compta-stat-top">
+        <span className="label">{label}</span>
+        <span className="compta-stat-icon" aria-hidden="true">{icone}</span>
+      </div>
       <span className={`value${tone ? ` ${tone}` : ''}`}>{value}</span>
       {sub ? <span className="sub">{sub}</span> : null}
+    </div>
+  );
+}
+
+function ComptaState({
+  type = 'empty',
+  icon,
+  title,
+  message,
+  onRetry,
+  retryLabel = 'Réessayer',
+}) {
+  const icons = { loading: '⏳', empty: '📭', error: '⚠️' };
+  return (
+    <div className={`compta-state compta-state-${type}`} role="status">
+      <div className="compta-state-icon" aria-hidden="true">{icon || icons[type]}</div>
+      {title ? <div className="compta-state-title">{title}</div> : null}
+      {message ? <p className="compta-state-message">{message}</p> : null}
+      {onRetry ? (
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          onClick={onRetry}
+          disabled={type === 'loading'}
+        >
+          {type === 'loading' ? 'Chargement…' : retryLabel}
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -175,40 +214,70 @@ function BadgeCouleur({ couleur }) {
 export default function ComptabilitePage() {
   const [activeTab, setActiveTab] = useState('dashboard');
   const { user } = useAuthStore();
+  const queryClient = useQueryClient();
+  const [refreshing, setRefreshing] = useState(false);
   const role = (user?.role || '').toLowerCase().replace('userrole.', '');
   const canValidate = ['gestionnaire', 'admin', 'manager', 'rc'].includes(role);
   const isAdmin = role === 'admin';
 
   const tabs = [
-    { id: 'dashboard', label: '📊 Tableau de bord' },
-    { id: 'import', label: '📥 Import' },
-    { id: 'transactions', label: '📋 Transactions UV' },
-    { id: 'soldes', label: '💰 Soldes PDV' },
-    { id: 'especes', label: '💵 Rentrées / Sorties' },
-    { id: 'inconnus', label: '⚠️ Numéros à rattacher' },
-    ...(canValidate ? [{ id: 'validation', label: '✅ Validation' }] : []),
-    { id: 'rapports', label: '📈 Rapports' },
-    ...(isAdmin ? [{ id: 'audit', label: "📜 Journal d'audit" }] : []),
+    { id: 'dashboard', label: 'Tableau de bord', icon: '📊' },
+    { id: 'import', label: 'Import', icon: '📥' },
+    { id: 'transactions', label: 'Transactions UV', icon: '📋' },
+    { id: 'soldes', label: 'Soldes PDV', icon: '💰' },
+    { id: 'especes', label: 'Rentrées / Sorties', icon: '💵' },
+    { id: 'inconnus', label: 'Numéros à rattacher', icon: '⚠️' },
+    ...(canValidate ? [{ id: 'validation', label: 'Validation', icon: '✅' }] : []),
+    { id: 'rapports', label: 'Rapports', icon: '📈' },
+    ...(isAdmin ? [{ id: 'audit', label: "Journal d'audit", icon: '📜' }] : []),
   ];
+
+  const actualiser = async () => {
+    setRefreshing(true);
+    try {
+      await queryClient.invalidateQueries({
+        predicate: (query) => {
+          const key = Array.isArray(query.queryKey)
+            ? query.queryKey[0]
+            : query.queryKey;
+          return typeof key === 'string' && key.startsWith('compta-');
+        },
+      });
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   return (
     <div className="compta-page">
       <div className="compta-header">
-        <div>
-          <h1>💰 Comptabilité</h1>
+        <div className="compta-header-text">
+          <h1>Comptabilité</h1>
           <p>Relevés UV des PDV — import Excel, transactions, soldes, opérations espèces et numéros à rattacher</p>
         </div>
+        <button
+          type="button"
+          className="btn btn-ghost compta-refresh-btn"
+          onClick={actualiser}
+          disabled={refreshing}
+        >
+          <span aria-hidden="true">🔄</span>
+          {refreshing ? 'Actualisation…' : 'Actualiser'}
+        </button>
       </div>
 
-      <div className="tabs-container compta-tabs">
+      <div className="compta-tabs" role="tablist" aria-label="Sections de la comptabilité">
         {tabs.map((t) => (
           <button
             key={t.id}
             type="button"
-            className={`tab-btn ${activeTab === t.id ? 'active' : ''}`}
+            role="tab"
+            aria-selected={activeTab === t.id}
+            className={`compta-tab ${activeTab === t.id ? 'active' : ''}`}
             onClick={() => setActiveTab(t.id)}
           >
-            {t.label}
+            <span className="compta-tab-icon" aria-hidden="true">{t.icon}</span>
+            <span>{t.label}</span>
           </button>
         ))}
       </div>
@@ -231,6 +300,11 @@ export default function ComptabilitePage() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 function ImportTab() {
+  const { user } = useAuthStore();
+  const role = (user?.role || '').toLowerCase().replace('userrole.', '');
+  const peutChoisirGestionnaire = ['admin', 'manager', 'rc'].includes(role);
+  const estGestionnaire = role === 'gestionnaire';
+  const [gestionnaireId, setGestionnaireId] = useState('');
   const [file, setFile] = useState(null);
   const [apercu, setApercu] = useState(null);
   const [result, setResult] = useState(null);
@@ -249,8 +323,40 @@ function ImportTab() {
     { refetchOnWindowFocus: false },
   );
 
+  const { data: gestionnairesData, isLoading: gestionnairesLoading } = useQuery(
+    ['compta-gestionnaires'],
+    async () => {
+      const { data } = await api.get('/compta/gestionnaires');
+      return data;
+    },
+    {
+      enabled: peutChoisirGestionnaire || estGestionnaire,
+      refetchOnWindowFocus: false,
+    },
+  );
+
+  const gestionnaires = Array.isArray(gestionnairesData) ? gestionnairesData : [];
+  const gestionnaireSelectionne = gestionnaires.find(
+    (g) => String(g.id) === String(gestionnaireId),
+  );
+  const gestionnaireManquant = (peutChoisirGestionnaire || estGestionnaire)
+    && !gestionnaireId;
+
+  useEffect(() => {
+    if (!estGestionnaire || gestionnaireId) return;
+    const self = Array.isArray(gestionnairesData) ? gestionnairesData[0] : null;
+    if (self) setGestionnaireId(String(self.id));
+  }, [estGestionnaire, gestionnaireId, gestionnairesData]);
+
   const imports = importsData?.items || [];
   const dernierParGestionnaire = importsData?.derniere_date_import_par_gestionnaire || [];
+
+  const onGestionnaireChange = (value) => {
+    setGestionnaireId(value);
+    setApercu(null);
+    setResult(null);
+    setError(null);
+  };
 
   const onFileChange = (e) => {
     const f = e.target.files?.[0] || null;
@@ -266,12 +372,19 @@ function ImportTab() {
       setError('Sélectionnez d’abord un fichier Excel (.xlsx).');
       return;
     }
+    if (gestionnaireManquant) {
+      setError('Choisissez le gestionnaire concerné.');
+      return;
+    }
     setLoading(true);
     setError(null);
     setResult(null);
     try {
       const fd = new FormData();
       fd.append('file', file);
+      if ((peutChoisirGestionnaire || estGestionnaire) && gestionnaireId) {
+        fd.append('gestionnaire_id', gestionnaireId);
+      }
       const { data } = await api.post('/compta/import/apercu', fd);
       setApercu(data);
     } catch (e) {
@@ -284,12 +397,19 @@ function ImportTab() {
 
   const confirmer = async () => {
     if (!file || !apercu) return;
+    if (gestionnaireManquant) {
+      setError('Choisissez le gestionnaire concerné.');
+      return;
+    }
     setConfirming(true);
     setError(null);
     try {
       const fd = new FormData();
       fd.append('file', file);
       fd.append('mode', remplacer ? 'remplacer' : 'ajouter');
+      if ((peutChoisirGestionnaire || estGestionnaire) && gestionnaireId) {
+        fd.append('gestionnaire_id', gestionnaireId);
+      }
       const { data } = await api.post('/compta/import/confirmer', fd);
       setResult(data);
       setApercu(null);
@@ -305,6 +425,10 @@ function ImportTab() {
   };
 
   const horsPerimetre = apercu?.nb_hors_perimetre || 0;
+  const horsGestionnaire = apercu?.nb_hors_gestionnaire || 0;
+  const nomGestionnaireApercu = apercu?.gestionnaire_nom
+    || gestionnaireSelectionne?.nom_complet
+    || '';
 
   return (
     <>
@@ -315,6 +439,61 @@ function ImportTab() {
           <strong>Partie correspondante</strong> (n° PDV), <strong>Débit</strong> (ENVOIE),{' '}
           <strong>Crédit</strong> (RETOUR). Le solde UV = ENVOIE − RETOUR.
         </p>
+
+        {(peutChoisirGestionnaire || estGestionnaire) && (
+          <div className="compta-form-grid compta-import-form">
+            <div className="field">
+              <label>Gestionnaire concerné</label>
+              {peutChoisirGestionnaire ? (
+                <select
+                  value={gestionnaireId}
+                  onChange={(e) => onGestionnaireChange(e.target.value)}
+                  disabled={loading || confirming || gestionnairesLoading}
+                  aria-label="Gestionnaire concerné"
+                >
+                  <option value="">
+                    {gestionnairesLoading
+                      ? 'Chargement des gestionnaires…'
+                      : '— Choisir un gestionnaire —'}
+                  </option>
+                  {gestionnaires.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.nom_complet || g.email}
+                      {g.nb_pdv ? ` · ${g.nb_pdv} PDV` : ''}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  readOnly
+                  disabled
+                  value={
+                    gestionnaireSelectionne?.nom_complet
+                    || `${user?.prenom || ''} ${user?.nom || ''}`.trim()
+                    || user?.email
+                    || ''
+                  }
+                />
+              )}
+              {peutChoisirGestionnaire && gestionnairesLoading && (
+                <span className="compta-hint">Chargement des gestionnaires…</span>
+              )}
+              {peutChoisirGestionnaire && !gestionnairesLoading && gestionnaires.length === 0 && (
+                <span className="compta-hint">
+                  Aucun gestionnaire actif n’est disponible.
+                </span>
+              )}
+              {gestionnaireSelectionne && (
+                <span className="compta-hint">
+                  {gestionnaireSelectionne.nb_pdv ?? 0} PDV
+                  {' · '}
+                  dernier import : {fmtDate(gestionnaireSelectionne.derniere_date_import)}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
 
         <div className="compta-actions">
           <input
@@ -334,33 +513,58 @@ function ImportTab() {
           </button>
         </div>
 
-        {error && <div className="compta-error">{error}</div>}
+        {error && (
+          <div className="compta-error">
+            <span className="compta-alert-icon" aria-hidden="true">⚠️</span>
+            <span>{error}</span>
+          </div>
+        )}
 
         {result && (
           <div className="compta-success">
-            ✅ Import #{result.import_id} enregistré ({result.mode}) :{' '}
-            {result.nb_valides} ligne(s) valide(s), {result.nb_doublons} doublon(s),{' '}
-            {result.nb_inconnus} inconnu(s), {result.nb_remplacees} remplacée(s).
-            {result.nb_erreurs > 0 && ` ${result.nb_erreurs} ligne(s) en erreur ignorée(s).`}
+            <span className="compta-alert-icon" aria-hidden="true">✅</span>
+            <span>
+              Import #{result.import_id} enregistré ({result.mode}) :{' '}
+              {result.nb_valides} ligne(s) valide(s), {result.nb_doublons} doublon(s),{' '}
+              {result.nb_inconnus} inconnu(s), {result.nb_remplacees} remplacée(s).
+              {result.nb_erreurs > 0 && ` ${result.nb_erreurs} ligne(s) en erreur ignorée(s).`}
+              {result.gestionnaire_nom ? ` · Gestionnaire : ${result.gestionnaire_nom}.` : ''}
+            </span>
           </div>
         )}
 
         {apercu && (
           <>
+            <div className="compta-import-target">
+              <span className="compta-import-target-label">Gestionnaire concerné</span>
+              <span className="compta-import-target-value">
+                {nomGestionnaireApercu || '—'}
+              </span>
+            </div>
+
             {apercu.deja_importe && (
               <div className="compta-warning">
-                ⚠️ Ce fichier a déjà été importé
-                {apercu.import_existant_id ? ` (import #${apercu.import_existant_id})` : ''}.
-                Cochez « Remplacer l’import du jour » pour le réimporter.
+                <span className="compta-alert-icon" aria-hidden="true">⚠️</span>
+                <span>
+                  Ce fichier a déjà été importé
+                  {apercu.import_existant_id ? ` (import #${apercu.import_existant_id})` : ''}.
+                  Cochez « Remplacer l’import du jour » pour le réimporter.
+                </span>
               </div>
             )}
 
             <div className="compta-grid">
-              <Stat label="Lignes du fichier" value={fmtMontant(apercu.nb_lignes)} />
-              <Stat label="Valides" value={fmtMontant(apercu.nb_valides)} tone="vert" />
-              <Stat label="Doublons" value={fmtMontant(apercu.nb_doublons)} tone="orange" />
-              <Stat label="Inconnus" value={fmtMontant(apercu.nb_inconnus)} tone="rouge" />
-              <Stat label="Erreurs" value={fmtMontant(apercu.nb_erreurs)} tone="rouge" />
+              <Stat label="Lignes du fichier" value={fmtMontant(apercu.nb_lignes)} icon="📄" />
+              <Stat label="Valides" value={fmtMontant(apercu.nb_valides)} tone="vert" icon="✅" />
+              <Stat label="Doublons" value={fmtMontant(apercu.nb_doublons)} tone="orange" icon="🔁" />
+              <Stat label="Inconnus" value={fmtMontant(apercu.nb_inconnus)} tone="rouge" icon="❓" />
+              <Stat
+                label="Hors gestionnaire"
+                value={fmtMontant(horsGestionnaire)}
+                tone={horsGestionnaire > 0 ? 'orange' : 'vert'}
+                icon="👤"
+              />
+              <Stat label="Erreurs" value={fmtMontant(apercu.nb_erreurs)} tone="rouge" icon="⚠️" />
               {horsPerimetre > 0 && (
                 <Stat label="Hors périmètre" value={fmtMontant(horsPerimetre)} tone="rouge" />
               )}
@@ -374,8 +578,23 @@ function ImportTab() {
 
             {horsPerimetre > 0 && (
               <div className="compta-error">
-                {horsPerimetre} ligne(s) concernent des PDV hors de votre périmètre.
-                L’import sera refusé : corrigez le fichier avant de confirmer.
+                <span className="compta-alert-icon" aria-hidden="true">⚠️</span>
+                <span>
+                  {horsPerimetre} ligne(s) concernent des PDV hors de votre périmètre.
+                  L’import sera refusé : corrigez le fichier avant de confirmer.
+                </span>
+              </div>
+            )}
+
+            {horsGestionnaire > 0 && (
+              <div className="compta-warning">
+                <span className="compta-alert-icon" aria-hidden="true">⚠️</span>
+                <span>
+                  <strong>{horsGestionnaire} ligne(s)</strong> du fichier concernent des PDV qui
+                  ne sont pas rattachés à{' '}
+                  <strong>{nomGestionnaireApercu || 'ce gestionnaire'}</strong>.
+                  Vérifiez le gestionnaire choisi avant de confirmer.
+                </span>
               </div>
             )}
 
@@ -393,7 +612,8 @@ function ImportTab() {
                 type="button"
                 className="btn btn-primary"
                 onClick={confirmer}
-                disabled={confirming || horsPerimetre > 0}
+                disabled={confirming || horsPerimetre > 0 || gestionnaireManquant}
+                title={gestionnaireManquant ? 'Choisissez le gestionnaire concerné' : undefined}
               >
                 {confirming ? 'Enregistrement…' : 'Confirmer l’import'}
               </button>
@@ -507,7 +727,12 @@ function ImportTab() {
           </p>
         )}
         {imports.length === 0 ? (
-          <div className="compta-muted">Aucun import enregistré pour le moment.</div>
+          <ComptaState
+            type="empty"
+            icon="📥"
+            title="Aucun import enregistré"
+            message="Les relevés Excel importés apparaîtront ici."
+          />
         ) : (
           <div className="table-wrapper">
             <table>
@@ -578,7 +803,9 @@ function TransactionsTab() {
     { refetchOnWindowFocus: false },
   );
 
-  const { data, isLoading, isFetching, error } = useQuery(
+  const {
+    data, isLoading, isFetching, error, refetch,
+  } = useQuery(
     ['compta-lignes', q, sens, depuis, jusquA, page],
     async () => {
       const params = { skip: page * 50, limit: 50 };
@@ -599,9 +826,12 @@ function TransactionsTab() {
   return (
     <div className="compta-card">
       <div className="compta-banner">
-        {last
-          ? `Dernière transaction : ${fmtDate(last.date_heure)} · PDV ${last.numero_pdv}${last.pdv_nom ? ` (${last.pdv_nom})` : ''}`
-          : 'Dernière transaction : aucune transaction UV enregistrée'}
+        <span className="compta-alert-icon" aria-hidden="true">🕒</span>
+        <span>
+          {last
+            ? `Dernière transaction : ${fmtDate(last.date_heure)} · PDV ${last.numero_pdv}${last.pdv_nom ? ` (${last.pdv_nom})` : ''}`
+            : 'Dernière transaction : aucune transaction UV enregistrée'}
+        </span>
       </div>
 
       <div className="compta-filters">
@@ -632,12 +862,29 @@ function TransactionsTab() {
         </div>
       </div>
 
-      {error && <div className="compta-error">{apiError(error)}</div>}
+      {error && (
+        <ComptaState
+          type="error"
+          title="Impossible de charger les transactions"
+          message={apiError(error)}
+          onRetry={() => refetch()}
+        />
+      )}
 
       {isLoading ? (
-        <div className="compta-muted">Chargement des transactions…</div>
+        <ComptaState
+          type="loading"
+          title="Chargement des transactions…"
+          message="Récupération des lignes UV."
+        />
       ) : items.length === 0 ? (
-        <div className="compta-muted">Aucune transaction UV pour ces filtres.</div>
+        <ComptaState
+          type="empty"
+          icon="📋"
+          title="Aucune transaction UV"
+          message="Aucune ligne ne correspond à ces filtres."
+          onRetry={() => refetch()}
+        />
       ) : (
         <div className="table-wrapper">
           <table>
@@ -707,7 +954,9 @@ function SoldesTab() {
   const [search, setSearch] = useState('');
   const [selectedPdv, setSelectedPdv] = useState(null);
 
-  const { data, isLoading, error } = useQuery(
+  const {
+    data, isLoading, error, refetch,
+  } = useQuery(
     ['compta-soldes'],
     async () => {
       const { data: res } = await api.get('/compta/soldes');
@@ -753,14 +1002,33 @@ function SoldesTab() {
           <div className="compta-hint">Saisissez au moins 2 chiffres pour filtrer.</div>
         )}
 
-        {error && <div className="compta-error">{apiError(error)}</div>}
+        {error && (
+          <ComptaState
+            type="error"
+            title="Impossible de charger les soldes"
+            message={apiError(error)}
+            onRetry={() => refetch()}
+          />
+        )}
 
         {isLoading ? (
-          <div className="compta-muted">Chargement des soldes…</div>
+          <ComptaState
+            type="loading"
+            title="Chargement des soldes…"
+            message="Calcul des soldes UV par PDV."
+          />
         ) : filtered.length === 0 ? (
-          <div className="compta-muted">
-            {items.length === 0 ? 'Aucun PDV dans votre périmètre.' : 'Aucun PDV ne correspond à cette recherche.'}
-          </div>
+          <ComptaState
+            type="empty"
+            icon="💰"
+            title={items.length === 0 ? 'Aucun PDV dans votre périmètre' : 'Aucun résultat'}
+            message={
+              items.length === 0
+                ? 'Aucun point de vente n’est rattaché à votre périmètre.'
+                : 'Aucun PDV ne correspond à cette recherche.'
+            }
+            onRetry={() => refetch()}
+          />
         ) : (
           <>
             <p className="compta-hint">
@@ -854,10 +1122,20 @@ function MouvementsModal({ pdv, onClose }) {
           </button>
         </div>
 
-        {error && <div className="compta-error">{apiError(error)}</div>}
+        {error && (
+          <ComptaState
+            type="error"
+            title="Impossible de charger les mouvements"
+            message={apiError(error)}
+          />
+        )}
 
         {isLoading ? (
-          <div className="compta-muted">Chargement des mouvements…</div>
+          <ComptaState
+            type="loading"
+            title="Chargement des mouvements…"
+            message="Récupération des lignes UV du PDV."
+          />
         ) : (
           <>
             <div className="compta-grid">
@@ -872,7 +1150,12 @@ function MouvementsModal({ pdv, onClose }) {
             </div>
 
             {items.length === 0 ? (
-              <div className="compta-muted">Aucun mouvement UV pour ce PDV.</div>
+              <ComptaState
+                type="empty"
+                icon="📋"
+                title="Aucun mouvement UV"
+                message="Ce PDV n’a aucune ligne UV enregistrée."
+              />
             ) : (
               <div className="table-wrapper">
                 <table>
@@ -969,12 +1252,29 @@ function InconnusTab() {
           quarantaine et n’entrent pas dans les soldes tant qu’elles ne sont pas rattachées.
         </p>
 
-        {error && <div className="compta-error">{apiError(error)}</div>}
+        {error && (
+          <ComptaState
+            type="error"
+            title="Impossible de charger les numéros inconnus"
+            message={apiError(error)}
+            onRetry={() => refetch()}
+          />
+        )}
 
         {isLoading ? (
-          <div className="compta-muted">Chargement des numéros inconnus…</div>
+          <ComptaState
+            type="loading"
+            title="Chargement des numéros inconnus…"
+            message="Lecture de la quarantaine des numéros de PDV."
+          />
         ) : groups.length === 0 ? (
-          <div className="compta-muted">Aucun numéro inconnu à rattacher. 🎉</div>
+          <ComptaState
+            type="empty"
+            icon="🎉"
+            title="Aucun numéro inconnu à rattacher"
+            message="Tous les numéros de PDV du relevé sont identifiés."
+            onRetry={() => refetch()}
+          />
         ) : (
           <div className="table-wrapper">
             <table>
@@ -1801,12 +2101,29 @@ function EspecesTab() {
           </div>
         </div>
 
-        {listError && <div className="compta-error">{apiError(listError)}</div>}
+        {listError && (
+          <ComptaState
+            type="error"
+            title="Impossible de charger les opérations espèces"
+            message={apiError(listError)}
+            onRetry={() => refetch()}
+          />
+        )}
 
         {isLoading ? (
-          <div className="compta-muted">Chargement des opérations…</div>
+          <ComptaState
+            type="loading"
+            title="Chargement des opérations…"
+            message="Récupération des rentrées et sorties."
+          />
         ) : items.length === 0 ? (
-          <div className="compta-muted">Aucune opération espèces pour ces filtres.</div>
+          <ComptaState
+            type="empty"
+            icon="💵"
+            title="Aucune opération espèces"
+            message="Aucune opération ne correspond à ces filtres."
+            onRetry={() => refetch()}
+          />
         ) : (
           <div className="table-wrapper">
             <table>
@@ -1988,12 +2305,27 @@ function EspeceHistoriqueModal({ espece, onClose }) {
           </button>
         </div>
 
-        {error && <div className="compta-error">{apiError(error)}</div>}
+        {error && (
+          <ComptaState
+            type="error"
+            title="Impossible de charger l’historique"
+            message={apiError(error)}
+          />
+        )}
 
         {isLoading ? (
-          <div className="compta-muted">Chargement de l’historique…</div>
+          <ComptaState
+            type="loading"
+            title="Chargement de l’historique…"
+            message="Récupération des entrées d’audit de l’opération."
+          />
         ) : items.length === 0 ? (
-          <div className="compta-muted">Aucune entrée d’audit pour cette opération.</div>
+          <ComptaState
+            type="empty"
+            icon="📜"
+            title="Aucune entrée d’audit"
+            message="Aucune action n’a été enregistrée pour cette opération."
+          />
         ) : (
           <div className="compta-audit-list">
             {items.map((h) => (
@@ -2104,12 +2436,29 @@ function ValidationTab() {
           </div>
         </div>
 
-        {listError && <div className="compta-error">{apiError(listError)}</div>}
+        {listError && (
+          <ComptaState
+            type="error"
+            title="Impossible de charger les journées"
+            message={apiError(listError)}
+            onRetry={() => refetch()}
+          />
+        )}
 
         {isLoading ? (
-          <div className="compta-muted">Chargement des journées…</div>
+          <ComptaState
+            type="loading"
+            title="Chargement des journées…"
+            message="Récupération des journées superviseurs."
+          />
         ) : items.length === 0 ? (
-          <div className="compta-muted">Aucun superviseur pour ces filtres.</div>
+          <ComptaState
+            type="empty"
+            icon="✅"
+            title="Aucun superviseur"
+            message="Aucune journée ne correspond à ces filtres."
+            onRetry={() => refetch()}
+          />
         ) : (
           <div className="compta-journees-list">
             {items.map((it) => {
@@ -2336,14 +2685,41 @@ function JourneeDetailPanel({
         </button>
       </div>
 
-      {error && <div className="compta-error">{error}</div>}
-      {success && <div className="compta-success">{success}</div>}
-      {queryError && <div className="compta-error">{apiError(queryError)}</div>}
+      {error && (
+        <div className="compta-error">
+          <span className="compta-alert-icon" aria-hidden="true">⚠️</span>
+          <span>{error}</span>
+        </div>
+      )}
+      {success && (
+        <div className="compta-success">
+          <span className="compta-alert-icon" aria-hidden="true">✅</span>
+          <span>{success}</span>
+        </div>
+      )}
+      {queryError && (
+        <ComptaState
+          type="error"
+          title="Impossible de charger le détail"
+          message={apiError(queryError)}
+          onRetry={() => refetch()}
+        />
+      )}
 
       {isLoading ? (
-        <div className="compta-muted">Chargement du détail…</div>
+        <ComptaState
+          type="loading"
+          title="Chargement du détail…"
+          message="Récupération de la journée superviseur."
+        />
       ) : !data ? (
-        <div className="compta-muted">Détail indisponible.</div>
+        <ComptaState
+          type="empty"
+          icon="✅"
+          title="Détail indisponible"
+          message="Aucune journée n’a été trouvée pour ce superviseur."
+          onRetry={() => refetch()}
+        />
       ) : (
         <>
           <div className="compta-grid">
@@ -2455,7 +2831,12 @@ function JourneeDetailPanel({
 
           <h3 style={{ marginTop: 18 }}>Opérations espèces VALIDE du jour</h3>
           {(data.especes || []).length === 0 ? (
-            <div className="compta-muted">Aucune opération VALIDE ce jour.</div>
+            <ComptaState
+              type="empty"
+              icon="💵"
+              title="Aucune opération VALIDE"
+              message="Aucune opération espèces validée n’a été enregistrée ce jour."
+            />
           ) : (
             <div className="table-wrapper">
               <table>
@@ -2545,7 +2926,12 @@ function JourneeDetailPanel({
 
           <h3 style={{ marginTop: 18 }}>Historique des validations</h3>
           {(data.journal || []).length === 0 ? (
-            <div className="compta-muted">Aucune action enregistrée.</div>
+            <ComptaState
+              type="empty"
+              icon="📜"
+              title="Aucune action enregistrée"
+              message="L’historique des validations est vide."
+            />
           ) : (
             <div className="compta-audit-list">
               {(data.journal || []).map((h) => {
@@ -2668,12 +3054,30 @@ function DashboardTab() {
         </button>
       </div>
 
-      {error && <div className="compta-error">{apiError(error)}</div>}
+      {error && (
+        <ComptaState
+          type="error"
+          icon="⚠️"
+          title="Impossible de charger le tableau de bord"
+          message={apiError(error)}
+          onRetry={() => refetch()}
+        />
+      )}
 
       {isLoading ? (
-        <div className="compta-muted">Chargement du tableau de bord…</div>
+        <ComptaState
+          type="loading"
+          title="Chargement du tableau de bord…"
+          message="Récupération des indicateurs comptables."
+        />
       ) : !d ? (
-        <div className="compta-muted">Données indisponibles.</div>
+        <ComptaState
+          type="empty"
+          icon="📊"
+          title="Données indisponibles"
+          message="Aucune donnée comptable n’a été retournée pour votre périmètre."
+          onRetry={() => refetch()}
+        />
       ) : (
         <>
           <div className="compta-grid compta-kpi-grid">
@@ -2682,36 +3086,43 @@ function DashboardTab() {
               value={`${fmtMontant(d.montant_creances)} FCFA`}
               tone="rouge"
               sub={`${d.nb_creances ?? 0} PDV`}
+              icon="⚠️"
             />
             <Stat
               label="Avoirs"
               value={`${fmtMontant(d.montant_avoirs)} FCFA`}
               tone="vert"
               sub={`${d.nb_avoirs ?? 0} PDV`}
+              icon="✅"
             />
             <Stat
               label="Solde UV total"
               value={`${fmtMontant(d.solde_uv_total)} FCFA`}
               tone="orange"
+              icon="📈"
             />
             <Stat
               label="Solde espèces total"
               value={`${fmtMontant(d.solde_especes_total)} FCFA`}
               tone="orange"
+              icon="💵"
             />
             <Stat
               label="Validations en attente"
               value={d.validations_en_attente ?? 0}
               tone="orange"
+              icon="⏳"
             />
             <Stat
               label="Imports en retard"
               value={d.imports_en_retard ?? 0}
               tone={(d.imports_en_retard || 0) > 0 ? 'rouge' : 'vert'}
+              icon="🕒"
             />
           </div>
 
           <div className="compta-banner">
+            <span className="compta-alert-icon" aria-hidden="true">🕒</span>
             {d.derniere_transaction ? (
               <span>
                 Dernière transaction :{' '}
@@ -2727,7 +3138,12 @@ function DashboardTab() {
           <div className="compta-card">
             <h2>Top 10 créances</h2>
             {topCreances.length === 0 ? (
-              <div className="compta-muted">Aucune créance sur ce périmètre.</div>
+              <ComptaState
+                type="empty"
+                icon="📉"
+                title="Aucune créance"
+                message="Aucune créance n’est enregistrée sur ce périmètre."
+              />
             ) : (
               <div className="table-wrapper">
                 <table>
@@ -2771,7 +3187,12 @@ function DashboardTab() {
             <div className="compta-card">
               <h2>Récupérations par superviseur</h2>
               {parSuperviseur.length === 0 ? (
-                <div className="compta-muted">Aucune opération en espèces.</div>
+                <ComptaState
+                  type="empty"
+                  icon="💵"
+                  title="Aucune opération en espèces"
+                  message="Aucune récupération n’a été enregistrée par superviseur."
+                />
               ) : (
                 <div className="table-wrapper">
                   <table>
@@ -2903,7 +3324,14 @@ function RapportCellule({ colonne, item }) {
 
 function RapportTable({ colonnes, items }) {
   if (items.length === 0) {
-    return <div className="compta-muted">Aucune donnée sur la période.</div>;
+    return (
+      <ComptaState
+        type="empty"
+        icon="📈"
+        title="Aucune donnée sur la période"
+        message="Aucun agrégat comptable n’est disponible pour ces dates."
+      />
+    );
   }
   return (
     <div className="table-wrapper">
@@ -3022,15 +3450,29 @@ function RapportsTab() {
         </div>
 
         {supQuery.error && (
-          <div className="compta-error">{apiError(supQuery.error)}</div>
+          <ComptaState
+            type="error"
+            title="Impossible de charger le rapport par superviseur"
+            message={apiError(supQuery.error)}
+            onRetry={() => supQuery.refetch()}
+          />
         )}
         {canGestionnaires && gestQuery.error && (
-          <div className="compta-error">{apiError(gestQuery.error)}</div>
+          <ComptaState
+            type="error"
+            title="Impossible de charger le rapport par gestionnaire"
+            message={apiError(gestQuery.error)}
+            onRetry={() => gestQuery.refetch()}
+          />
         )}
 
         <h3>Par superviseur</h3>
         {supQuery.isLoading ? (
-          <div className="compta-muted">Chargement du rapport…</div>
+          <ComptaState
+            type="loading"
+            title="Chargement du rapport…"
+            message="Agrégation des données par superviseur."
+          />
         ) : (
           <RapportTable colonnes={RAPPORT_COLONNES} items={supItems} />
         )}
@@ -3039,7 +3481,11 @@ function RapportsTab() {
           <>
             <h3 style={{ marginTop: 18 }}>Par gestionnaire</h3>
             {gestQuery.isLoading ? (
-              <div className="compta-muted">Chargement du rapport…</div>
+              <ComptaState
+                type="loading"
+                title="Chargement du rapport…"
+                message="Agrégation des données par gestionnaire."
+              />
             ) : (
               <RapportTable colonnes={RAPPORT_COLONNES_GEST} items={gestItems} />
             )}
@@ -3063,7 +3509,7 @@ function AuditTab() {
   const limit = 50;
 
   const {
-    data, isLoading, isFetching, error,
+    data, isLoading, isFetching, error, refetch,
   } = useQuery(
     ['compta-audit', tableFilter, actionFilter, depuis, jusquA, page],
     async () => {
@@ -3150,12 +3596,29 @@ function AuditTab() {
         </div>
       </div>
 
-      {error && <div className="compta-error">{apiError(error)}</div>}
+      {error && (
+        <ComptaState
+          type="error"
+          title="Impossible de charger le journal d’audit"
+          message={apiError(error)}
+          onRetry={() => refetch()}
+        />
+      )}
 
       {isLoading ? (
-        <div className="compta-muted">Chargement du journal…</div>
+        <ComptaState
+          type="loading"
+          title="Chargement du journal…"
+          message="Récupération des entrées d’audit."
+        />
       ) : items.length === 0 ? (
-        <div className="compta-muted">Aucune entrée d’audit pour ces filtres.</div>
+        <ComptaState
+          type="empty"
+          icon="📜"
+          title="Aucune entrée d’audit"
+          message="Aucune action ne correspond à ces filtres."
+          onRetry={() => refetch()}
+        />
       ) : (
         <div className="table-wrapper">
           <table>

@@ -17,7 +17,7 @@ from typing import Optional
 import openpyxl
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -37,6 +37,8 @@ router = APIRouter(prefix="/compta", tags=["Comptabilité"])
 
 # Rôles qui voient tout le réseau. Les autres rôles du module sont filtrés.
 FULL_ACCESS_ROLES = {"admin", "manager", "rc", "conformite"}
+# Rôles autorisés à choisir le gestionnaire concerné lors d'un import.
+GESTIONNAIRE_SELECTION_ROLES = {"admin", "manager", "rc"}
 SCOPED_ROLES = {"gestionnaire", "superviseur"}
 IMPORT_LIMIT = 20000
 MAX_ERREURS_RENVOYEES = 200
@@ -146,15 +148,15 @@ def _visible_import_ids_select(user: User, role: str):
     if role in FULL_ACCESS_ROLES:
         return None
     if role == "gestionnaire":
-        line_imports = (
-            select(ComptaLigneUV.import_id)
-            .join(PDV, PDV.id == ComptaLigneUV.pdv_id)
-            .where(_name_eq(PDV.gestionnaire, _user_full_name(user)))
-        )
+        # Un gestionnaire voit les imports qui lui sont affectés ou qu'il a créés.
+        # Les imports historiques sans gestionnaire (gestionnaire_id IS NULL)
+        # restent réservés à l'administrateur.
         return select(ComptaImport.id).where(or_(
             ComptaImport.gestionnaire_id == user.id,
-            ComptaImport.created_by == user.id,
-            ComptaImport.id.in_(line_imports),
+            and_(
+                ComptaImport.created_by == user.id,
+                ComptaImport.gestionnaire_id.isnot(None),
+            ),
         ))
     if role == "superviseur":
         line_imports = (
@@ -654,20 +656,147 @@ def _item_ligne(ligne: ComptaLigneUV, pdv: Optional[PDV]) -> dict:
 # Aperçu / confirmation d'import
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _valider_gestionnaire_cible(db: Session, gestionnaire_id: int) -> User:
+    """Retourne le gestionnaire actif ciblé, ou lève une erreur 400."""
+    cible = (
+        db.query(User)
+        .filter(User.id == gestionnaire_id, User.is_active.is_(True))
+        .first()
+    )
+    if cible is None or _role(cible) != "gestionnaire":
+        raise HTTPException(
+            status_code=400,
+            detail="Gestionnaire introuvable ou inactif",
+        )
+    return cible
+
+
+@router.get("/gestionnaires")
+def lister_gestionnaires(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Gestionnaires actifs sélectionnables pour un import.
+
+    Admin / manager / rc : tous les gestionnaires actifs.
+    Gestionnaire : uniquement lui-même (lecture seule côté interface).
+    Autres rôles : refusés (403).
+    """
+    role = _require_scope(current_user)
+    if role in GESTIONNAIRE_SELECTION_ROLES:
+        users = [
+            u for u in db.query(User).filter(User.is_active.is_(True)).all()
+            if _role(u) == "gestionnaire"
+        ]
+    elif role == "gestionnaire":
+        users = [current_user] if current_user.is_active else []
+    else:
+        raise HTTPException(
+            status_code=403,
+            detail="Liste des gestionnaires non autorisée pour ce rôle",
+        )
+
+    actifs = {u.id for u in users}
+    dernieres: dict = {}
+    if actifs:
+        rows = (
+            db.query(
+                ComptaImport.gestionnaire_id,
+                ComptaImport.created_by,
+                ComptaImport.date_import,
+            )
+            .filter(or_(
+                ComptaImport.gestionnaire_id.in_(sorted(actifs)),
+                ComptaImport.created_by.in_(sorted(actifs)),
+            ))
+            .filter(or_(
+                ComptaImport.statut.is_(None),
+                ComptaImport.statut != "ERREUR",
+            ))
+            .all()
+        )
+        for gid, cid, date_import in rows:
+            for uid in {gid, cid}:
+                if uid in actifs:
+                    courante = dernieres.get(uid)
+                    if courante is None or (date_import and date_import > courante):
+                        dernieres[uid] = date_import
+
+    items = []
+    for u in users:
+        nom_complet = _user_full_name(u) or u.email
+        nb_pdv = 0
+        if _user_full_name(u):
+            nb_pdv = int(
+                db.query(func.count(PDV.id))
+                .filter(_name_eq(PDV.gestionnaire, _user_full_name(u)))
+                .scalar() or 0
+            )
+        items.append({
+            "id": u.id,
+            "nom": u.nom,
+            "prenom": u.prenom,
+            "nom_complet": nom_complet,
+            "email": u.email,
+            "nb_pdv": nb_pdv,
+            "derniere_date_import": _iso(dernieres.get(u.id)),
+        })
+    items.sort(key=lambda x: (x["nom_complet"] or "").lower())
+    return items
+
+
 @router.post("/import/apercu")
 async def apercu_import(
     file: UploadFile = File(...),
+    gestionnaire_id: Optional[int] = Form(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """Analyse un relevé Excel SANS rien écrire en base."""
     role = _require_scope(current_user)
+
+    target_user = None
+    if role == "gestionnaire":
+        target_user = current_user
+    elif role in FULL_ACCESS_ROLES:
+        if gestionnaire_id is not None:
+            target_user = _valider_gestionnaire_cible(db, gestionnaire_id)
+    elif gestionnaire_id is not None:
+        raise HTTPException(
+            status_code=403,
+            detail="Seul l'administrateur peut choisir le gestionnaire de l'import",
+        )
+
     contents = await file.read()
     if not contents:
         raise HTTPException(status_code=400, detail="Fichier vide")
     digest = hashlib.sha256(contents).hexdigest()
 
     parsed, erreurs, nb_lignes, _mapping = _parser_lignes(contents, db, current_user, role)
+
+    # Lignes rattachées à un PDV qui n'appartient pas au gestionnaire choisi.
+    nb_hors_gestionnaire = 0
+    if target_user is not None:
+        nom_cible = _user_full_name(target_user)
+        pdv_ids = sorted({
+            r["pdv_id"] for r in parsed if r["pdv_id"] is not None
+        })
+        proprietaires = {}
+        if pdv_ids:
+            proprietaires = {
+                pid: gest for pid, gest in (
+                    db.query(PDV.id, PDV.gestionnaire)
+                    .filter(PDV.id.in_(pdv_ids))
+                    .all()
+                )
+            }
+        for r in parsed:
+            if r["erreur"] is not None or r["hors_perimetre"]:
+                continue
+            if r["pdv_id"] is None:
+                continue
+            if not _same_name(proprietaires.get(r["pdv_id"]), nom_cible):
+                nb_hors_gestionnaire += 1
 
     dates = [
         r["date_heure"] for r in parsed
@@ -780,6 +909,7 @@ async def apercu_import(
         "nb_doublons": nb_doublons,
         "nb_inconnus": nb_inconnus,
         "nb_hors_perimetre": nb_hors_perimetre,
+        "nb_hors_gestionnaire": nb_hors_gestionnaire,
         "nb_erreurs": nb_erreurs,
         "periode_debut": _iso(periode_debut),
         "periode_fin": _iso(periode_fin),
@@ -788,6 +918,8 @@ async def apercu_import(
         "erreurs": erreurs_out,
         "deja_importe": existant is not None,
         "import_existant_id": existant.id if existant else None,
+        "gestionnaire_id": target_user.id if target_user else None,
+        "gestionnaire_nom": _display_user(target_user) if target_user else None,
     }
 
 
@@ -867,15 +999,25 @@ async def confirmer_import(
         raise HTTPException(status_code=400, detail="mode doit être 'ajouter' ou 'remplacer'")
 
     target_user = None
-    if gestionnaire_id is not None:
-        if role not in FULL_ACCESS_ROLES:
+    if role == "gestionnaire":
+        # Un gestionnaire importe toujours pour son propre compte.
+        target_user = current_user
+    elif role in GESTIONNAIRE_SELECTION_ROLES:
+        if gestionnaire_id is None:
             raise HTTPException(
-                status_code=403,
-                detail="Seul l'administrateur peut choisir le gestionnaire de l'import",
+                status_code=400,
+                detail="Choisissez le gestionnaire concerné",
             )
-        target_user = db.query(User).filter(User.id == gestionnaire_id).first()
-        if target_user is None:
-            raise HTTPException(status_code=404, detail="Gestionnaire introuvable")
+        target_user = _valider_gestionnaire_cible(db, gestionnaire_id)
+    elif role in FULL_ACCESS_ROLES:
+        # Conformité : comportement historique conservé (ciblage optionnel).
+        if gestionnaire_id is not None:
+            target_user = _valider_gestionnaire_cible(db, gestionnaire_id)
+    elif gestionnaire_id is not None:
+        raise HTTPException(
+            status_code=403,
+            detail="Seul l'administrateur peut choisir le gestionnaire de l'import",
+        )
 
     contents = await file.read()
     if not contents:
@@ -1031,6 +1173,7 @@ async def confirmer_import(
         "periode_fin": _iso(periode_fin),
         "statut": imp.statut,
         "gestionnaire_id": imp.gestionnaire_id,
+        "gestionnaire_nom": _display_user(target_user) if target_user else None,
         "erreurs": erreurs_out,
     }
 
