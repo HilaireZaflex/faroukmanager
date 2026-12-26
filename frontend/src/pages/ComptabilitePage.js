@@ -296,6 +296,58 @@ export default function ComptabilitePage() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Légende explicative d'onglet (mémorisée par onglet dans le navigateur)
+// ─────────────────────────────────────────────────────────────────────────────
+
+function Legende({ titre, texte, puces, onglet }) {
+  const cle = `compta_legende_${onglet}`;
+  const [visible, setVisible] = useState(() => {
+    try {
+      return window.localStorage.getItem(cle) !== '1';
+    } catch (e) {
+      return true;
+    }
+  });
+
+  const fermer = () => {
+    setVisible(false);
+    try {
+      window.localStorage.setItem(cle, '1');
+    } catch (e) {
+      // Stockage indisponible : la légende reste masquée pour cette visite.
+    }
+  };
+
+  if (!visible) return null;
+
+  return (
+    <div className="compta-legende" role="note" aria-label={`Légende : ${titre}`}>
+      <span className="compta-legende-icone" aria-hidden="true">💡</span>
+      <div className="compta-legende-corps">
+        <strong className="compta-legende-titre">{titre}</strong>
+        {texte && <p className="compta-legende-texte">{texte}</p>}
+        {Array.isArray(puces) && puces.length > 0 && (
+          <ul className="compta-legende-puces">
+            {puces.map((puce, index) => (
+              <li key={index}>{puce}</li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <button
+        type="button"
+        className="compta-legende-fermer"
+        onClick={fermer}
+        aria-label={`Masquer la légende ${titre}`}
+        title="Masquer la légende"
+      >
+        ✕
+      </button>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Onglet Import
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -432,6 +484,11 @@ function ImportTab() {
 
   return (
     <>
+      <Legende
+        onglet="import"
+        titre="Comprendre l'import"
+        texte="Déposez le relevé Excel du gestionnaire (colonnes Numéro, Date et Heure, Partie correspondante, Débit, Crédit). Débit = ENVOIE, Crédit = RETOUR, solde UV = ENVOIE − RETOUR. L'aperçu ne modifie rien ; la confirmation enregistre les lignes. Les numéros inconnus vont dans “Numéros à rattacher”."
+      />
       <div className="compta-card">
         <h2>Importer un relevé UV (Excel)</h2>
         <p className="compta-hint">
@@ -825,6 +882,11 @@ function TransactionsTab() {
 
   return (
     <div className="compta-card">
+      <Legende
+        onglet="transactions"
+        titre="Comprendre les transactions UV"
+        texte="Toutes les lignes des relevés importés, de la plus récente à la plus ancienne. Le bandeau indique la dernière transaction enregistrée : c'est là que la prochaine importation doit reprendre."
+      />
       <div className="compta-banner">
         <span className="compta-alert-icon" aria-hidden="true">🕒</span>
         <span>
@@ -981,6 +1043,11 @@ function SoldesTab() {
 
   return (
     <>
+      <Legende
+        onglet="soldes"
+        titre="Comprendre les soldes PDV"
+        texte="Position de chaque PDV : total des envois, total des retours et solde UV. Rouge = le PDV nous doit (créance), vert = nous lui devons (avoir), gris = équilibré. Les jours de créance indiquent depuis combien de temps le solde n'a pas bougé."
+      />
       <div className="compta-card">
         <div className="compta-head-row">
           <div>
@@ -1774,6 +1841,11 @@ function EspecesTab() {
 
   return (
     <>
+      <Legende
+        onglet="especes"
+        titre="Comprendre les rentrées / sorties"
+        texte="Saisie des espèces : Rentrée = argent qui entre dans notre caisse, Sortie = argent qui en sort. Choisissez le mode (espèces, banque, chèque) et le n° de reçu. Un aperçu s'affiche avant validation ; la modification reste possible 7 jours."
+      />
       {isSuperviseur && <DeclarationSoldeJour />}
       <div className="compta-card">
         <div className="compta-head-row">
@@ -2403,6 +2475,11 @@ function ValidationTab() {
 
   return (
     <div className="compta-validation-layout">
+      <Legende
+        onglet="validation"
+        titre="Comprendre la validation"
+        texte="Le gestionnaire contrôle la journée d'un superviseur : il compare le solde espèces calculé par le logiciel au solde déclaré par le superviseur. Écart 0 → Approuver ; écart non nul → Approuver avec écart ou Rejeter, avec un motif. Une journée approuvée est verrouillée."
+      />
       <div className="compta-card">
         <div className="compta-head-row">
           <div>
@@ -3037,6 +3114,11 @@ function DashboardTab() {
 
   return (
     <div>
+      <Legende
+        onglet="dashboard"
+        titre="Comprendre le tableau de bord"
+        texte="Vue d'ensemble du périmètre : ce que les PDV nous doivent (créances, en rouge) et ce que nous leur devons (avoirs, en vert). Les montants UV viennent des relevés importés, les espèces des saisies des superviseurs. Les validations en attente sont les journées que le gestionnaire doit approuver."
+      />
       <div className="compta-head-row">
         <div>
           <h2 style={{ margin: 0 }}>Tableau de bord comptable</h2>
@@ -3413,6 +3495,11 @@ function RapportsTab() {
 
   return (
     <div>
+      <Legende
+        onglet="rapports"
+        titre="Comprendre les rapports"
+        texte="Synthèse par superviseur et par gestionnaire sur une période : mouvements UV, rentrées et sorties espèces, journées approuvées ou rejetées. Exportable en Excel."
+      />
       <div className="compta-card">
         <div className="compta-head-row">
           <div>
@@ -3530,6 +3617,11 @@ function AuditTab() {
 
   return (
     <div className="compta-card">
+      <Legende
+        onglet="audit"
+        titre="Comprendre le journal d'audit"
+        texte="Historique de toutes les actions (création, modification, validation, annulation, réouverture) avec l'auteur, la date et les valeurs avant/après."
+      />
       <div className="compta-head-row">
         <div>
           <h2 style={{ margin: 0 }}>Journal d'audit</h2>
