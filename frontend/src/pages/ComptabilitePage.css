@@ -666,7 +666,7 @@
 }
 
 .compta-kpi-grid {
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
 }
 
 .compta-dashboard-grid {
@@ -815,15 +815,15 @@
 /* ── KPI cards ───────────────────────────────────────────────────────────── */
 
 .compta-grid {
-  gap: 12px;
+  gap: 14px;
 }
 
 .compta-stat {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  min-height: 106px;
-  padding: 15px 16px;
+  gap: 10px;
+  min-height: 118px;
+  padding: 16px 18px;
   border-radius: 14px;
   border: 1px solid rgba(255, 255, 255, 0.08);
   background: linear-gradient(140deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.015) 100%);
@@ -860,11 +860,12 @@
 }
 
 .compta-stat .value {
-  font-size: 20px;
-  font-weight: 800;
-  line-height: 1.15;
-  letter-spacing: -0.3px;
+  font-size: 28px;
+  font-weight: 900;
+  line-height: 1.05;
+  letter-spacing: -0.2px;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .compta-stat .sub {
@@ -969,6 +970,41 @@
   white-space: nowrap;
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+
+/* Montant réutilisable : grand chiffre + devise FCFA en petit. */
+.compta-montant-val {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  max-width: 100%;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.compta-montant-nombre {
+  font-variant-numeric: tabular-nums;
+}
+
+.compta-montant-devise {
+  flex-shrink: 0;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  line-height: 1;
+  text-transform: uppercase;
+  color: currentColor;
+  opacity: 0.72;
+  white-space: nowrap;
+}
+
+.compta-stat .value .compta-montant-devise {
+  font-size: 9px;
+}
+
+.compta-journee-grid .value .compta-montant-devise,
+.compta-recap-grid .value .compta-montant-devise {
+  font-size: 8px;
 }
 
 .compta-badge {

@@ -14,6 +14,19 @@ const fmtMontant = (value) => {
   return new Intl.NumberFormat('fr-FR').format(Number.isFinite(n) ? n : 0);
 };
 
+// Montant réutilisable : le chiffre hérite de la taille du contexte, la devise
+// reste toujours petite (8–9 px) et le bloc ne se coupe jamais à la ligne.
+function Montant({ valeur, className = '' }) {
+  return (
+    <span className={`compta-montant-val${className ? ` ${className}` : ''}`}>
+      <span className="compta-montant-nombre">{fmtMontant(valeur)}</span>
+      <span className="compta-montant-devise">FCFA</span>
+    </span>
+  );
+}
+
+const FULL_ACCESS_ROLES = ['admin', 'manager', 'rc', 'conformite'];
+
 const fmtDate = (value) => {
   if (!value) return '—';
   const d = new Date(value);
@@ -217,8 +230,9 @@ export default function ComptabilitePage() {
   const queryClient = useQueryClient();
   const [refreshing, setRefreshing] = useState(false);
   const role = (user?.role || '').toLowerCase().replace('userrole.', '');
-  const canValidate = ['gestionnaire', 'admin', 'manager', 'rc'].includes(role);
+  const canValidate = ['gestionnaire', ...FULL_ACCESS_ROLES].includes(role);
   const isAdmin = role === 'admin';
+  const canAudit = FULL_ACCESS_ROLES.includes(role);
 
   const tabs = [
     { id: 'dashboard', label: 'Tableau de bord', icon: '📊' },
@@ -229,7 +243,7 @@ export default function ComptabilitePage() {
     { id: 'inconnus', label: 'Numéros à rattacher', icon: '⚠️' },
     ...(canValidate ? [{ id: 'validation', label: 'Validation', icon: '✅' }] : []),
     { id: 'rapports', label: 'Rapports', icon: '📈' },
-    ...(isAdmin ? [{ id: 'audit', label: "Journal d'audit", icon: '📜' }] : []),
+    ...(canAudit ? [{ id: 'audit', label: "Journal d'audit", icon: '📜' }] : []),
   ];
 
   const actualiser = async () => {
@@ -290,7 +304,7 @@ export default function ComptabilitePage() {
       {activeTab === 'inconnus' && <InconnusTab />}
       {activeTab === 'validation' && canValidate && <ValidationTab />}
       {activeTab === 'rapports' && <RapportsTab />}
-      {activeTab === 'audit' && isAdmin && <AuditTab />}
+      {activeTab === 'audit' && canAudit && <AuditTab />}
     </div>
   );
 }
@@ -1206,11 +1220,11 @@ function MouvementsModal({ pdv, onClose }) {
         ) : (
           <>
             <div className="compta-grid">
-              <Stat label="Total envoie" value={fmtMontant(data?.total_envoie)} />
-              <Stat label="Total retour" value={fmtMontant(data?.total_retour)} />
+              <Stat label="Total envoie" value={<Montant valeur={data?.total_envoie} />} />
+              <Stat label="Total retour" value={<Montant valeur={data?.total_retour} />} />
               <Stat
                 label="Solde UV"
-                value={fmtMontant(data?.solde_uv)}
+                value={<Montant valeur={data?.solde_uv} />}
                 tone={(data?.solde_uv || 0) > 0 ? 'rouge' : (data?.solde_uv || 0) < 0 ? 'vert' : ''}
               />
               <Stat label="Lignes" value={fmtMontant(data?.count)} />
@@ -1312,6 +1326,11 @@ function InconnusTab() {
 
   return (
     <>
+      <Legende
+        onglet="inconnus"
+        titre="Comprendre les numéros à rattacher"
+        texte="Ces numéros de PDV sont absents des référentiels : leurs lignes restent en quarantaine, hors des soldes UV, jusqu’à leur rattachement à un PDV existant. Le rattachement crée les lignes UV correspondantes et sort le numéro de la quarantaine."
+      />
       <div className="compta-card">
         <h2>Numéros de PDV à rattacher</h2>
         <p className="compta-hint">
@@ -1436,8 +1455,9 @@ function RattacherModal({ group, onClose, onDone }) {
           <div>
             <h2>Rattacher le numéro {group.numero}</h2>
             <p>
-              {group.nb_lignes} ligne(s) en quarantaine · envoie {fmtMontant(group.total_envoie)} ·
-              retour {fmtMontant(group.total_retour)}
+              {group.nb_lignes} ligne(s) en quarantaine · envoie{' '}
+              <Montant valeur={group.total_envoie} /> · retour{' '}
+              <Montant valeur={group.total_retour} />
             </p>
           </div>
           <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
@@ -1900,8 +1920,8 @@ function EspecesTab() {
               </div>
               <div>
                 <span className="label">Montant</span>
-                <span className="value" style={{ whiteSpace: 'nowrap' }}>
-                  {fmtMontant(apercu.payload.montant)} FCFA
+                <span className="value">
+                  <Montant valeur={apercu.payload.montant} />
                 </span>
               </div>
               <div>
@@ -2117,9 +2137,9 @@ function EspecesTab() {
         </div>
 
         <div className="compta-grid">
-          <Stat label="Total rentrées" value={fmtMontant(totalRentrees)} tone="vert" />
-          <Stat label="Total sorties" value={fmtMontant(totalSorties)} tone="rouge" />
-          <Stat label="Solde espèces" value={fmtMontant(soldeEspeces)} tone="orange" />
+          <Stat label="Total rentrées" value={<Montant valeur={totalRentrees} />} tone="vert" />
+          <Stat label="Total sorties" value={<Montant valeur={totalSorties} />} tone="rouge" />
+          <Stat label="Solde espèces" value={<Montant valeur={soldeEspeces} />} tone="orange" />
         </div>
 
         <div className="compta-filters">
@@ -2369,7 +2389,7 @@ function EspeceHistoriqueModal({ espece, onClose }) {
             <p>
               {fmtDateJour(espece.date)} · {espece.pdv_numero || '—'} — {espece.pdv_nom || '—'}
               {' · '}
-              {fmtMontant(espece.montant)} FCFA
+              <Montant valeur={espece.montant} />
             </p>
           </div>
           <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
@@ -2580,19 +2600,19 @@ function ValidationTab() {
                     <div>
                       <span className="label">Rentrées</span>
                       <span className="value vert compta-montant">
-                        {fmtMontant(it.total_rentrees)}
+                        <Montant valeur={it.total_rentrees} />
                       </span>
                     </div>
                     <div>
                       <span className="label">Sorties</span>
                       <span className="value rouge compta-montant">
-                        {fmtMontant(it.total_sorties)}
+                        <Montant valeur={it.total_sorties} />
                       </span>
                     </div>
                     <div>
                       <span className="label">Solde espèces</span>
                       <span className="value orange compta-montant">
-                        {fmtMontant(it.solde_especes)}
+                        <Montant valeur={it.solde_especes} />
                       </span>
                     </div>
                     <div>
@@ -2600,7 +2620,7 @@ function ValidationTab() {
                       <span className="value compta-montant">
                         {it.solde_declare === null || it.solde_declare === undefined
                           ? '—'
-                          : fmtMontant(it.solde_declare)}
+                          : <Montant valeur={it.solde_declare} />}
                       </span>
                     </div>
                     <div>
@@ -2614,7 +2634,7 @@ function ValidationTab() {
                       >
                         {ecart === null || ecart === undefined
                           ? '—'
-                          : fmtMontant(ecart)}
+                          : <Montant valeur={ecart} />}
                       </span>
                     </div>
                   </div>
@@ -2803,17 +2823,17 @@ function JourneeDetailPanel({
             <Stat label="Opérations" value={data.nb_operations} />
             <Stat
               label="Total rentrées"
-              value={fmtMontant(data.total_rentrees)}
+              value={<Montant valeur={data.total_rentrees} />}
               tone="vert"
             />
             <Stat
               label="Total sorties"
-              value={fmtMontant(data.total_sorties)}
+              value={<Montant valeur={data.total_sorties} />}
               tone="rouge"
             />
             <Stat
               label="Solde espèces"
-              value={fmtMontant(data.solde_especes)}
+              value={<Montant valeur={data.solde_especes} />}
               tone="orange"
             />
             <Stat
@@ -2821,7 +2841,7 @@ function JourneeDetailPanel({
               value={
                 data.solde_declare === null || data.solde_declare === undefined
                   ? '—'
-                  : fmtMontant(data.solde_declare)
+                  : <Montant valeur={data.solde_declare} />
               }
             />
             <Stat
@@ -2829,7 +2849,7 @@ function JourneeDetailPanel({
               value={
                 data.ecart === null || data.ecart === undefined
                   ? '—'
-                  : fmtMontant(data.ecart)
+                  : <Montant valeur={data.ecart} />
               }
               tone={
                 ecartZero
@@ -3165,27 +3185,27 @@ function DashboardTab() {
           <div className="compta-grid compta-kpi-grid">
             <Stat
               label="Créances"
-              value={`${fmtMontant(d.montant_creances)} FCFA`}
+              value={<Montant valeur={d.montant_creances} />}
               tone="rouge"
               sub={`${d.nb_creances ?? 0} PDV`}
               icon="⚠️"
             />
             <Stat
               label="Avoirs"
-              value={`${fmtMontant(d.montant_avoirs)} FCFA`}
+              value={<Montant valeur={d.montant_avoirs} />}
               tone="vert"
               sub={`${d.nb_avoirs ?? 0} PDV`}
               icon="✅"
             />
             <Stat
               label="Solde UV total"
-              value={`${fmtMontant(d.solde_uv_total)} FCFA`}
+              value={<Montant valeur={d.solde_uv_total} />}
               tone="orange"
               icon="📈"
             />
             <Stat
               label="Solde espèces total"
-              value={`${fmtMontant(d.solde_especes_total)} FCFA`}
+              value={<Montant valeur={d.solde_especes_total} />}
               tone="orange"
               icon="💵"
             />
@@ -3440,7 +3460,7 @@ function RapportTable({ colonnes, items }) {
 function RapportsTab() {
   const { user } = useAuthStore();
   const role = (user?.role || '').toLowerCase().replace('userrole.', '');
-  const canGestionnaires = ['admin', 'manager', 'rc'].includes(role);
+  const canGestionnaires = FULL_ACCESS_ROLES.includes(role);
   const [depuis, setDepuis] = useState(firstDayOfMonthISO());
   const [jusquA, setJusquA] = useState(todayISO());
 

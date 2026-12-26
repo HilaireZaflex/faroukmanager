@@ -722,15 +722,25 @@ def lister_gestionnaires(
                     if courante is None or (date_import and date_import > courante):
                         dernieres[uid] = date_import
 
+    # Compteur de PDV calculé en une seule lecture (évite une requête par
+    # gestionnaire dans la sélection d'import).
+    pdv_gestionnaires = [
+        nom for (nom,) in (
+            db.query(PDV.gestionnaire)
+            .filter(PDV.gestionnaire.isnot(None))
+            .all()
+        )
+    ]
+
     items = []
     for u in users:
         nom_complet = _user_full_name(u) or u.email
         nb_pdv = 0
         if _user_full_name(u):
-            nb_pdv = int(
-                db.query(func.count(PDV.id))
-                .filter(_name_eq(PDV.gestionnaire, _user_full_name(u)))
-                .scalar() or 0
+            nom_u = _user_full_name(u)
+            nb_pdv = sum(
+                1 for nom_pdv in pdv_gestionnaires
+                if _same_name(nom_pdv, nom_u)
             )
         items.append({
             "id": u.id,
@@ -2372,9 +2382,14 @@ def historique_espece(
 JOURNEE_STATUTS = ("EN_ATTENTE", "APPROUVEE", "APPROUVEE_ECART", "REJETEE")
 JOURNEE_VERROUILLE_STATUTS = ("APPROUVEE", "APPROUVEE_ECART")
 JOURNEE_AUDIT_TABLE = "compta_journees"
-JOURNEE_ROLES = {"gestionnaire", "superviseur", "admin", "manager", "rc"}
-JOURNEE_VALIDATION_ROLES = {"gestionnaire", "admin", "manager", "rc"}
-JOURNEE_FULL_ROLES = {"admin", "manager", "rc"}
+# Les rôles à accès complet (admin/manager/rc/conformité) voient tout le réseau.
+JOURNEE_ROLES = {
+    "gestionnaire", "superviseur", "admin", "manager", "rc", "conformite",
+}
+JOURNEE_VALIDATION_ROLES = {
+    "gestionnaire", "admin", "manager", "rc", "conformite",
+}
+JOURNEE_FULL_ROLES = {"admin", "manager", "rc", "conformite"}
 
 
 def _require_journee_scope(user: User) -> str:
@@ -2463,6 +2478,21 @@ def _resolve_gestionnaire_id_pour_superviseur(
     return None
 
 
+def _journee_dans_liste(
+    journees: list, sup_id: Optional[int], sup_nom: Optional[str],
+) -> Optional[ComptaJournee]:
+    """Même résolution que ``_journee_pour_superviseur`` sans requête par ligne."""
+    if sup_id is not None:
+        for journee in journees:
+            if journee.superviseur_id == int(sup_id):
+                return journee
+    if _norm_name(sup_nom):
+        for journee in journees:
+            if _same_name(journee.superviseur_nom, sup_nom):
+                return journee
+    return None
+
+
 def _journee_pour_superviseur(
     db: Session, sup_id: Optional[int], sup_nom: Optional[str], date_op: date_cls,
 ) -> Optional[ComptaJournee]:
@@ -2528,6 +2558,61 @@ def _totaux_especes_superviseur(
         "total_sorties": sorties,
         "solde_especes": rentrees - sorties,
     }
+
+
+def _totaux_especes_par_superviseur(db: Session, date_op: date_cls) -> list:
+    """Totaux VALIDE du jour regroupés par superviseur (une seule requête)."""
+    rows = (
+        db.query(
+            PDV.superviseur,
+            func.count(ComptaEspece.id),
+            func.coalesce(func.sum(case(
+                (ComptaEspece.type == "RENTREE", ComptaEspece.montant), else_=0,
+            )), 0),
+            func.coalesce(func.sum(case(
+                (ComptaEspece.type == "SORTIE", ComptaEspece.montant), else_=0,
+            )), 0),
+        )
+        .join(PDV, PDV.id == ComptaEspece.pdv_id)
+        .filter(
+            ComptaEspece.date == date_op,
+            ComptaEspece.statut == "VALIDE",
+        )
+        .group_by(PDV.superviseur)
+        .all()
+    )
+    return [
+        (
+            nom,
+            {
+                "nb_operations": int(nb or 0),
+                "total_rentrees": int(rentrees or 0),
+                "total_sorties": int(sorties or 0),
+                "solde_especes": int(rentrees or 0) - int(sorties or 0),
+            },
+        )
+        for nom, nb, rentrees, sorties in rows
+    ]
+
+
+def _totaux_depuis_liste(totaux_list: list, superviseur_nom: Optional[str]) -> dict:
+    """Additionne les lignes de ``_totaux_especes_par_superviseur`` du périmètre nommé."""
+    total = {
+        "nb_operations": 0,
+        "total_rentrees": 0,
+        "total_sorties": 0,
+        "solde_especes": 0,
+    }
+    if not _norm_name(superviseur_nom):
+        return total
+    for nom, totaux in totaux_list:
+        if not _same_name(nom, superviseur_nom):
+            continue
+        total["nb_operations"] += totaux["nb_operations"]
+        total["total_rentrees"] += totaux["total_rentrees"]
+        total["total_sorties"] += totaux["total_sorties"]
+        total["solde_especes"] += totaux["solde_especes"]
+    return total
 
 
 def _par_mode_especes_superviseur(
@@ -3088,15 +3173,24 @@ def lister_journees(
     else:
         allowed_statuts = None
 
+    # Préchargement unique des journées et des totaux du jour : la liste des
+    # superviseurs ne déclenche plus de requête par ligne (N+1).
+    journees_date = (
+        db.query(ComptaJournee)
+        .filter(ComptaJournee.date == date_op)
+        .all()
+    )
+    totaux_date = _totaux_especes_par_superviseur(db, date_op)
+
     items = []
     for sup in superviseurs.values():
         sid = sup["id"]
         nom = sup["nom"]
-        journee = _journee_pour_superviseur(db, sid, nom, date_op)
+        journee = _journee_dans_liste(journees_date, sid, nom)
         nom_effectif = nom or (
             journee.superviseur_nom if journee is not None else None
         )
-        totaux = _totaux_especes_superviseur(db, nom_effectif, date_op)
+        totaux = _totaux_depuis_liste(totaux_date, nom_effectif)
         valide_par_nom = None
         if journee is not None and journee.valide_par_id is not None:
             vu = users_by_id.get(journee.valide_par_id)
@@ -3256,6 +3350,22 @@ def valider_journee(
         nouveau_statut = "APPROUVEE"
         nouveau_motif = None
     elif decision == "APPROUVER_ECART":
+        if ecart is None:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Impossible d'approuver avec écart : aucun solde déclaré "
+                    "pour cette journée (écart non calculable)."
+                ),
+            )
+        if ecart == 0:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "L'écart est nul : utilisez APPROUVER (sans motif) plutôt "
+                    "qu'APPROUVER_ECART."
+                ),
+            )
         if not motif:
             raise HTTPException(
                 status_code=400,
@@ -3367,6 +3477,11 @@ def rouvrir_journee(
     )
     if journee is None:
         raise HTTPException(status_code=404, detail="Journée introuvable")
+    if journee.statut not in JOURNEE_VERROUILLE_STATUTS:
+        raise HTTPException(
+            status_code=400,
+            detail="Seule une journée approuvée (ou approuvée avec écart) peut être rouverte",
+        )
 
     now = datetime.utcnow()
     ancienne = _journee_snapshot(journee)
@@ -3412,7 +3527,7 @@ def rouvrir_journee(
 # Lot 4 — Tableau de bord, rapports, journal d'audit, imports en retard
 # ─────────────────────────────────────────────────────────────────────────────
 
-RAPPORT_GESTIONNAIRE_ROLES = {"admin", "manager", "rc"}
+RAPPORT_GESTIONNAIRE_ROLES = {"admin", "manager", "rc", "conformite"}
 AUDIT_TABLE_LABELS = {
     "compta_especes": "Opérations espèces",
     "compta_journees": "Journées superviseur",
@@ -4036,10 +4151,13 @@ def journal_audit(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    if _role(current_user) != "admin":
+    if _role(current_user) not in FULL_ACCESS_ROLES:
         raise HTTPException(
             status_code=403,
-            detail="Journal d'audit réservé à l'administrateur",
+            detail=(
+                "Journal d'audit réservé aux rôles à accès complet "
+                "(admin, manager, rc, conformité)"
+            ),
         )
     query = db.query(ComptaAudit, User).outerjoin(
         User, User.id == ComptaAudit.auteur_id,

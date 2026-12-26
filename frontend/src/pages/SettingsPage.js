@@ -36,6 +36,7 @@ const FEATURES = [
     { id: 'menu_formations', label: 'Suivi Formation', sidebarKey: 'formations' },
     { id: 'menu_activations', label: 'Suivi des activations', sidebarKey: 'activations' },
     { id: 'menu_pdvs',        label: 'Points de Vente',      sidebarKey: 'pdvs' },
+    { id: 'menu_comptabilite', label: 'Comptabilité',        sidebarKey: 'comptabilite' },
     { id: 'menu_prospection', label: 'Prospection OM',       sidebarKey: 'prospection' },
     { id: 'menu_prospection_energia', label: 'Prospection ENERGIA', sidebarKey: 'prospection_energia' },
     { id: 'menu_indicateurs', label: 'Indicateurs',          sidebarKey: 'indicateurs' },
@@ -78,13 +79,13 @@ const DEFAULT_PERMISSIONS = {
     !['menu_import'].includes(id)])),
 
   superviseur: Object.fromEntries(ALL_IDS.map(id => [id,
-    ['menu_omy','menu_pdvs','menu_prospection','menu_indicateurs',
+    ['menu_omy','menu_pdvs','menu_comptabilite','menu_prospection','menu_indicateurs',
      'menu_alerts','menu_reseau','menu_carte','menu_recovery','menu_reclamations',
      'reseau_developpeurs','reseau_gestionnaires','reseau_potentialites',
      'reseau_grades','reseau_planning','reseau_superviseurs'].includes(id)])),
 
   rc: Object.fromEntries(ALL_IDS.map(id => [id,
-    ['menu_omy','menu_pdvs','menu_commissions',
+    ['menu_omy','menu_pdvs','menu_comptabilite','menu_commissions',
      'menu_alerts','menu_recovery','menu_suivi_tc','menu_reclamations'].includes(id)])),
 
   developpeur: Object.fromEntries(ALL_IDS.map(id => [id,
