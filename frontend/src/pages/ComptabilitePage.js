@@ -25,6 +25,14 @@ function Montant({ valeur, className = '' }) {
   );
 }
 
+const fmtTailleFichier = (octets) => {
+  const n = Number(octets || 0);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n < 1024) return `${n} o`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1).replace('.', ',')} Ko`;
+  return `${(n / (1024 * 1024)).toFixed(2).replace('.', ',')} Mo`;
+};
+
 const FULL_ACCESS_ROLES = ['admin', 'manager', 'rc', 'conformite'];
 
 const fmtDate = (value) => {
@@ -61,6 +69,12 @@ const firstDayOfMonthISO = () => {
 
 const ESPECE_TYPE_LABELS = { RENTREE: 'Rentrée', SORTIE: 'Sortie' };
 const ESPECE_MODE_LABELS = { ESPECES: 'Espèces', BANQUE: 'Banque', CHEQUE: 'Chèque' };
+const ESPECE_MODE_ICONS = { ESPECES: '💵', BANQUE: '🏦', CHEQUE: '🧾' };
+const ESPECE_MODES = [
+  { value: 'ESPECES', label: 'Espèces', icon: '💵' },
+  { value: 'BANQUE', label: 'Banque', icon: '🏦' },
+  { value: 'CHEQUE', label: 'Chèque', icon: '🧾' },
+];
 const ESPECE_STATUT_LABELS = {
   BROUILLON: 'Brouillon',
   VALIDE: 'Validé',
@@ -379,6 +393,7 @@ function ImportTab() {
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState(null);
   const [inputKey, setInputKey] = useState(0);
+  const [dragActive, setDragActive] = useState(false);
 
   const { data: importsData, refetch: refetchImports } = useQuery(
     ['compta-imports'],
@@ -424,13 +439,41 @@ function ImportTab() {
     setError(null);
   };
 
-  const onFileChange = (e) => {
-    const f = e.target.files?.[0] || null;
+  const appliquerFichier = (f) => {
     setFile(f);
     setApercu(null);
     setResult(null);
     setError(null);
     setRemplacer(false);
+  };
+
+  const onFileChange = (e) => {
+    appliquerFichier(e.target.files?.[0] || null);
+  };
+
+  const retirerFichier = () => {
+    appliquerFichier(null);
+    setInputKey((k) => k + 1);
+  };
+
+  const onDrop = (e) => {
+    e.preventDefault();
+    setDragActive(false);
+    if (loading || confirming) return;
+    const f = e.dataTransfer?.files?.[0] || null;
+    if (!f) return;
+    appliquerFichier(f);
+    setInputKey((k) => k + 1);
+  };
+
+  const onDragOver = (e) => {
+    e.preventDefault();
+    if (!loading && !confirming) setDragActive(true);
+  };
+
+  const onDragLeave = (e) => {
+    if (e.currentTarget.contains(e.relatedTarget)) return;
+    setDragActive(false);
   };
 
   const analyser = async () => {
@@ -512,31 +555,37 @@ function ImportTab() {
         </p>
 
         {(peutChoisirGestionnaire || estGestionnaire) && (
-          <div className="compta-form-grid compta-import-form">
-            <div className="field">
-              <label>Gestionnaire concerné</label>
+          <div className="compta-import-manager">
+            <div className="compta-field">
+              <label htmlFor="compta-import-gestionnaire">Gestionnaire concerné</label>
               {peutChoisirGestionnaire ? (
-                <select
-                  value={gestionnaireId}
-                  onChange={(e) => onGestionnaireChange(e.target.value)}
-                  disabled={loading || confirming || gestionnairesLoading}
-                  aria-label="Gestionnaire concerné"
-                >
-                  <option value="">
-                    {gestionnairesLoading
-                      ? 'Chargement des gestionnaires…'
-                      : '— Choisir un gestionnaire —'}
-                  </option>
-                  {gestionnaires.map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.nom_complet || g.email}
-                      {g.nb_pdv ? ` · ${g.nb_pdv} PDV` : ''}
+                <div className="compta-select-wrap">
+                  <select
+                    id="compta-import-gestionnaire"
+                    className="compta-select"
+                    value={gestionnaireId}
+                    onChange={(e) => onGestionnaireChange(e.target.value)}
+                    disabled={loading || confirming || gestionnairesLoading}
+                    aria-label="Gestionnaire concerné"
+                  >
+                    <option value="">
+                      {gestionnairesLoading
+                        ? 'Chargement des gestionnaires…'
+                        : '— Choisir un gestionnaire —'}
                     </option>
-                  ))}
-                </select>
+                    {gestionnaires.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.nom_complet || g.email}
+                        {g.nb_pdv ? ` · ${g.nb_pdv} PDV` : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="compta-select-chevron" aria-hidden="true" />
+                </div>
               ) : (
                 <input
                   type="text"
+                  className="compta-input"
                   readOnly
                   disabled
                   value={
@@ -566,19 +615,62 @@ function ImportTab() {
           </div>
         )}
 
-        <div className="compta-actions">
+        <div
+          className={`compta-dropzone${dragActive ? ' is-dragover' : ''}${file ? ' has-file' : ''}${loading || confirming ? ' is-disabled' : ''}`}
+          onDragOver={onDragOver}
+          onDragLeave={onDragLeave}
+          onDrop={onDrop}
+        >
           <input
             key={inputKey}
+            id="compta-import-file"
             type="file"
             accept=".xlsx,.xlsm"
-            className="compta-file-input"
+            className="compta-dropzone-input"
             onChange={onFileChange}
+            disabled={loading || confirming}
           />
+          <label htmlFor="compta-import-file" className="compta-dropzone-label">
+            <span className="compta-dropzone-icon" aria-hidden="true">📄</span>
+            {file ? (
+              <>
+                <span className="compta-dropzone-filename">{file.name}</span>
+                <span className="compta-dropzone-filesize">
+                  {fmtTailleFichier(file.size)
+                    ? `${fmtTailleFichier(file.size)} · `
+                    : ''}
+                  Cliquez pour remplacer le fichier
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="compta-dropzone-title">
+                  Glissez votre fichier Excel ici ou cliquez pour choisir
+                </span>
+                <span className="compta-dropzone-sub">
+                  Formats acceptés : .xlsx, .xlsm
+                </span>
+              </>
+            )}
+          </label>
+          {file && (
+            <button
+              type="button"
+              className="compta-dropzone-remove"
+              onClick={retirerFichier}
+              disabled={loading || confirming}
+            >
+              ✕ Retirer
+            </button>
+          )}
+        </div>
+
+        <div className="compta-actions compta-import-actions">
           <button
             type="button"
-            className="btn btn-primary"
+            className="btn compta-btn-secondary"
             onClick={analyser}
-            disabled={loading || !file}
+            disabled={loading || !file || confirming}
           >
             {loading ? 'Analyse…' : 'Analyser'}
           </button>
@@ -641,11 +733,20 @@ function ImportTab() {
               )}
             </div>
 
-            <p className="compta-hint">
-              Période : <strong>{fmtDate(apercu.periode_debut)}</strong> →{' '}
-              <strong>{fmtDate(apercu.periode_fin)}</strong>
-              {apercu.hash ? ` · hash ${apercu.hash.slice(0, 12)}…` : ''}
-            </p>
+            <div className="compta-period-band">
+              <span className="compta-period-icon" aria-hidden="true">🗓️</span>
+              <span className="compta-period-label">Période</span>
+              <span className="compta-period-dates">
+                <strong>{fmtDate(apercu.periode_debut)}</strong>
+                <span className="compta-period-arrow" aria-hidden="true">→</span>
+                <strong>{fmtDate(apercu.periode_fin)}</strong>
+              </span>
+              {apercu.hash ? (
+                <span className="compta-period-hash">
+                  hash {apercu.hash.slice(0, 12)}…
+                </span>
+              ) : null}
+            </div>
 
             {horsPerimetre > 0 && (
               <div className="compta-error">
@@ -669,19 +770,19 @@ function ImportTab() {
               </div>
             )}
 
-            <div className="compta-actions">
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+            <div className="compta-actions compta-preview-actions">
+              <label className="compta-check">
                 <input
                   type="checkbox"
                   checked={remplacer}
                   onChange={(e) => setRemplacer(e.target.checked)}
                   disabled={confirming}
                 />
-                Remplacer l’import du jour
+                <span>Remplacer l’import du jour</span>
               </label>
               <button
                 type="button"
-                className="btn btn-primary"
+                className="btn btn-primary compta-btn-confirm"
                 onClick={confirmer}
                 disabled={confirming || horsPerimetre > 0 || gestionnaireManquant}
                 title={gestionnaireManquant ? 'Choisissez le gestionnaire concerné' : undefined}
@@ -691,111 +792,123 @@ function ImportTab() {
             </div>
 
             {apercu.exemples?.length > 0 && (
-              <>
-                <h3 style={{ marginTop: 18 }}>5 exemples de lignes</h3>
-                <div className="table-wrapper">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Ligne</th>
-                        <th>N°</th>
-                        <th>N° PDV</th>
-                        <th>PDV</th>
-                        <th>Date et heure</th>
-                        <th>Envoie</th>
-                        <th>Retour</th>
-                        <th>Solde UV</th>
-                        <th>Statut</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {apercu.exemples.map((ex) => (
-                        <tr key={`${ex.ligne}-${ex.numero_pdv}-${ex.date_heure}`}>
-                          <td>{ex.ligne}</td>
-                          <td>{ex.numero ?? '—'}</td>
-                          <td style={{ fontWeight: 700 }}>{ex.numero_pdv}</td>
-                          <td>{ex.pdv_nom || (ex.statut === 'INCONNU' ? 'Numéro inconnu' : '—')}</td>
-                          <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(ex.date_heure)}</td>
-                          <td className="compta-montant">{fmtMontant(ex.envoie)}</td>
-                          <td className="compta-montant">{fmtMontant(ex.retour)}</td>
-                          <td className="compta-montant">{fmtMontant(ex.solde_uv)}</td>
-                          <td>
-                            <span className={`compta-badge ${ex.statut === 'INCONNU' ? 'compta-badge-rouge' : ex.statut === 'DOUBLON' ? 'compta-badge-orange' : 'compta-badge-vert'}`}>
-                              {ex.statut}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </>
+              <div className="compta-import-section">
+                <h3>5 exemples de lignes</h3>
+                <ul className="compta-import-examples">
+                  {apercu.exemples.map((ex) => (
+                    <li
+                      className="compta-exemple-row"
+                      key={`${ex.ligne}-${ex.numero_pdv}-${ex.date_heure}`}
+                    >
+                      <span className="compta-exemple-ligne">#{ex.ligne}</span>
+                      <div className="compta-exemple-pdv">
+                        <span className="compta-exemple-pdvnum">{ex.numero_pdv}</span>
+                        <span className="compta-exemple-pdvnom">
+                          {ex.pdv_nom || (ex.statut === 'INCONNU' ? 'Numéro inconnu' : '—')}
+                        </span>
+                        <span className="compta-exemple-date">
+                          {ex.numero !== null && ex.numero !== undefined
+                            ? `N° ${ex.numero} · `
+                            : ''}
+                          {fmtDate(ex.date_heure)}
+                        </span>
+                      </div>
+                      <div className="compta-exemple-montants">
+                        <span className="compta-exemple-montant">
+                          <small>Envoie</small>
+                          <strong>{fmtMontant(ex.envoie)}</strong>
+                        </span>
+                        <span className="compta-exemple-montant">
+                          <small>Retour</small>
+                          <strong>{fmtMontant(ex.retour)}</strong>
+                        </span>
+                        <span className="compta-exemple-montant compta-exemple-solde">
+                          <small>Solde UV</small>
+                          <strong>{fmtMontant(ex.solde_uv)}</strong>
+                        </span>
+                      </div>
+                      <span className={`compta-badge ${ex.statut === 'INCONNU' ? 'compta-badge-rouge' : ex.statut === 'DOUBLON' ? 'compta-badge-orange' : 'compta-badge-vert'}`}>
+                        {ex.statut}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
 
             {apercu.inconnus?.length > 0 && (
-              <>
-                <h3 style={{ marginTop: 18 }}>Numéros de PDV inconnus (quarantaine)</h3>
+              <div className="compta-import-section">
+                <h3>Numéros de PDV inconnus (quarantaine)</h3>
                 <p className="compta-hint">
                   Ces lignes ne sont pas ignorées : elles sont stockées en quarantaine et
                   n’entrent dans les soldes qu’après rattachement à un PDV.
                 </p>
-                <div className="table-wrapper">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Numéro inconnu</th>
-                        <th>Lignes</th>
-                        <th>Total envoie</th>
-                        <th>Total retour</th>
-                        <th>Solde UV</th>
-                        <th>Période</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {apercu.inconnus.map((inc) => (
-                        <tr key={inc.numero}>
-                          <td style={{ fontWeight: 700 }}>{inc.numero}</td>
-                          <td>{inc.nb_lignes}</td>
-                          <td className="compta-montant">{fmtMontant(inc.total_envoie)}</td>
-                          <td className="compta-montant">{fmtMontant(inc.total_retour)}</td>
-                          <td className="compta-montant">{fmtMontant(inc.solde_uv)}</td>
-                          <td style={{ whiteSpace: 'nowrap' }}>
-                            {fmtDate(inc.periode_debut)} → {fmtDate(inc.periode_fin)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </>
+                <ul className="compta-inconnus-list">
+                  {apercu.inconnus.map((inc) => (
+                    <li className="compta-inconnu-row" key={inc.numero}>
+                      <span className="compta-inconnu-num">{inc.numero}</span>
+                      <span className="compta-inconnu-meta">
+                        {inc.nb_lignes} ligne(s) · {fmtDate(inc.periode_debut)} →{' '}
+                        {fmtDate(inc.periode_fin)}
+                      </span>
+                      <span className="compta-inconnu-amount">
+                        <small>Envoie</small>
+                        <strong>{fmtMontant(inc.total_envoie)}</strong>
+                      </span>
+                      <span className="compta-inconnu-amount">
+                        <small>Retour</small>
+                        <strong>{fmtMontant(inc.total_retour)}</strong>
+                      </span>
+                      <span className="compta-inconnu-amount">
+                        <small>Solde UV</small>
+                        <strong>{fmtMontant(inc.solde_uv)}</strong>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
 
             {apercu.erreurs?.length > 0 && (
-              <>
-                <h3 style={{ marginTop: 18 }}>Lignes en erreur ({apercu.nb_erreurs})</h3>
+              <div className="compta-import-section">
+                <h3>Lignes en erreur ({apercu.nb_erreurs})</h3>
                 <ul className="compta-erreurs">
                   {apercu.erreurs.slice(0, 50).map((msg, i) => (
                     <li key={`err-${i}`}>{msg}</li>
                   ))}
                 </ul>
-              </>
+              </div>
             )}
           </>
         )}
       </div>
 
       <div className="compta-card">
-        <h2>Historique des imports</h2>
+        <div className="compta-card-head">
+          <h2>Historique des imports</h2>
+          {imports.length > 0 && (
+            <span className="compta-hint compta-card-head-meta">
+              {imports.length} import(s) enregistré(s)
+            </span>
+          )}
+        </div>
         {dernierParGestionnaire.length > 0 && (
-          <p className="compta-hint">
-            Dernier import par gestionnaire :{' '}
-            {dernierParGestionnaire.map((d) => (
-              <span key={`${d.gestionnaire_id}-${d.derniere_date_import}`} style={{ marginRight: 12 }}>
-                <strong>{d.gestionnaire_nom || `#${d.gestionnaire_id}`}</strong>{' '}
-                {fmtDate(d.derniere_date_import)}
-              </span>
-            ))}
-          </p>
+          <div className="compta-last-imports">
+            <span className="compta-last-imports-label">
+              Dernier import par gestionnaire
+            </span>
+            <div className="compta-last-imports-chips">
+              {dernierParGestionnaire.map((d) => (
+                <span
+                  className="compta-last-import-chip"
+                  key={`${d.gestionnaire_id}-${d.derniere_date_import}`}
+                >
+                  <strong>{d.gestionnaire_nom || `#${d.gestionnaire_id}`}</strong>
+                  <span>{fmtDate(d.derniere_date_import)}</span>
+                </span>
+              ))}
+            </div>
+          </div>
         )}
         {imports.length === 0 ? (
           <ComptaState
@@ -805,44 +918,47 @@ function ImportTab() {
             message="Les relevés Excel importés apparaîtront ici."
           />
         ) : (
-          <div className="table-wrapper">
-            <table>
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Fichier</th>
-                  <th>Gestionnaire</th>
-                  <th>Période</th>
-                  <th>Lignes</th>
-                  <th>Doublons</th>
-                  <th>Inconnus</th>
-                  <th>Remplacées</th>
-                  <th>Statut</th>
-                </tr>
-              </thead>
-              <tbody>
-                {imports.map((imp) => (
-                  <tr key={imp.id}>
-                    <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(imp.date_import)}</td>
-                    <td>{imp.fichier_nom || '—'}</td>
-                    <td>{imp.gestionnaire_nom || imp.created_by_nom || '—'}</td>
-                    <td style={{ whiteSpace: 'nowrap' }}>
-                      {imp.periode_debut ? fmtDate(imp.periode_debut) : '—'}
-                      {imp.periode_fin ? ` → ${fmtDate(imp.periode_fin)}` : ''}
-                    </td>
-                    <td className="compta-montant">{fmtMontant(imp.nb_lignes)}</td>
-                    <td className="compta-montant">{fmtMontant(imp.nb_doublons)}</td>
-                    <td className="compta-montant">{fmtMontant(imp.nb_inconnus)}</td>
-                    <td className="compta-montant">{fmtMontant(imp.nb_remplacees)}</td>
-                    <td>
-                      <span className={`compta-badge ${imp.statut === 'ERREUR' ? 'compta-badge-rouge' : imp.statut === 'REMPLACE' ? 'compta-badge-orange' : 'compta-badge-vert'}`}>
-                        {imp.statut}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="compta-import-history">
+            {imports.map((imp) => (
+              <article className="compta-import-history-item" key={imp.id}>
+                <div className="compta-import-history-top">
+                  <span className="compta-import-history-file">
+                    <span className="compta-import-history-fileicon" aria-hidden="true">📄</span>
+                    <span className="compta-import-history-filename">
+                      {imp.fichier_nom || '—'}
+                    </span>
+                  </span>
+                  <span className={`compta-badge ${imp.statut === 'ERREUR' ? 'compta-badge-rouge' : imp.statut === 'REMPLACE' ? 'compta-badge-orange' : 'compta-badge-vert'}`}>
+                    {imp.statut}
+                  </span>
+                </div>
+                <div className="compta-import-history-meta">
+                  <span><span aria-hidden="true">🗓️</span> {fmtDate(imp.date_import)}</span>
+                  <span>
+                    <span aria-hidden="true">👤</span>{' '}
+                    {imp.gestionnaire_nom || imp.created_by_nom || '—'}
+                  </span>
+                  <span>
+                    Période {imp.periode_debut ? fmtDate(imp.periode_debut) : '—'}
+                    {imp.periode_fin ? ` → ${fmtDate(imp.periode_fin)}` : ''}
+                  </span>
+                </div>
+                <div className="compta-import-history-counts">
+                  <span className="compta-count-chip">
+                    Lignes <strong>{fmtMontant(imp.nb_lignes)}</strong>
+                  </span>
+                  <span className="compta-count-chip">
+                    Doublons <strong>{fmtMontant(imp.nb_doublons)}</strong>
+                  </span>
+                  <span className="compta-count-chip">
+                    Inconnus <strong>{fmtMontant(imp.nb_inconnus)}</strong>
+                  </span>
+                  <span className="compta-count-chip">
+                    Remplacées <strong>{fmtMontant(imp.nb_remplacees)}</strong>
+                  </span>
+                </div>
+              </article>
+            ))}
           </div>
         )}
       </div>
@@ -894,48 +1010,100 @@ function TransactionsTab() {
   const count = data?.count || 0;
   const totalPages = Math.max(1, Math.ceil(count / 50));
 
+  const reinitialiserFiltres = () => {
+    setQ('');
+    setSens('');
+    setDepuis('');
+    setJusquA('');
+  };
+
   return (
-    <div className="compta-card">
+    <div className="compta-card compta-tx-card">
       <Legende
         onglet="transactions"
         titre="Comprendre les transactions UV"
         texte="Toutes les lignes des relevés importés, de la plus récente à la plus ancienne. Le bandeau indique la dernière transaction enregistrée : c'est là que la prochaine importation doit reprendre."
       />
-      <div className="compta-banner">
-        <span className="compta-alert-icon" aria-hidden="true">🕒</span>
-        <span>
-          {last
-            ? `Dernière transaction : ${fmtDate(last.date_heure)} · PDV ${last.numero_pdv}${last.pdv_nom ? ` (${last.pdv_nom})` : ''}`
-            : 'Dernière transaction : aucune transaction UV enregistrée'}
-        </span>
+      <div className="compta-last-tx">
+        <span className="compta-last-tx-icon" aria-hidden="true">↔</span>
+        <div className="compta-last-tx-body">
+          <span className="compta-last-tx-label">Dernière transaction</span>
+          {last ? (
+            <div className="compta-last-tx-line">
+              <strong className="compta-last-tx-date">{fmtDate(last.date_heure)}</strong>
+              <span className="compta-last-tx-badge">PDV {last.numero_pdv}</span>
+              {last.pdv_nom ? (
+                <span className="compta-last-tx-nom">{last.pdv_nom}</span>
+              ) : null}
+            </div>
+          ) : (
+            <span className="compta-last-tx-empty">
+              Aucune transaction UV enregistrée
+            </span>
+          )}
+        </div>
       </div>
 
-      <div className="compta-filters">
-        <div className="field">
-          <label>Recherche (n° PDV ou nom)</label>
+      <div className="compta-filter-bar">
+        <div className="compta-field compta-field-search">
+          <label htmlFor="compta-tx-search">Recherche (n° PDV ou nom)</label>
+          <div className="compta-input-wrap">
+            <span className="compta-input-icon" aria-hidden="true">🔍</span>
+            <input
+              id="compta-tx-search"
+              type="text"
+              className="compta-input"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Ex. 1234 ou Kiosque…"
+            />
+          </div>
+        </div>
+        <div className="compta-field compta-field-sens">
+          <label htmlFor="compta-tx-sens">Sens</label>
+          <div className="compta-select-wrap">
+            <select
+              id="compta-tx-sens"
+              className="compta-select"
+              value={sens}
+              onChange={(e) => setSens(e.target.value)}
+            >
+              <option value="">Tous</option>
+              <option value="ENVOIE">ENVOIE (débit)</option>
+              <option value="RETOUR">RETOUR (crédit)</option>
+            </select>
+            <span className="compta-select-chevron" aria-hidden="true" />
+          </div>
+        </div>
+        <div className="compta-field compta-field-date">
+          <label htmlFor="compta-tx-depuis">Depuis</label>
           <input
-            type="text"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="Ex. 1234 ou Kiosque…"
+            id="compta-tx-depuis"
+            type="date"
+            className="compta-input compta-input-date"
+            value={depuis}
+            onChange={(e) => setDepuis(e.target.value)}
           />
         </div>
-        <div className="field" style={{ minWidth: 150 }}>
-          <label>Sens</label>
-          <select value={sens} onChange={(e) => setSens(e.target.value)}>
-            <option value="">Tous</option>
-            <option value="ENVOIE">ENVOIE (débit)</option>
-            <option value="RETOUR">RETOUR (crédit)</option>
-          </select>
+        <div className="compta-field compta-field-date">
+          <label htmlFor="compta-tx-jusqua">Jusqu’à</label>
+          <input
+            id="compta-tx-jusqua"
+            type="date"
+            className="compta-input compta-input-date"
+            value={jusquA}
+            onChange={(e) => setJusquA(e.target.value)}
+          />
         </div>
-        <div className="field">
-          <label>Depuis</label>
-          <input type="date" value={depuis} onChange={(e) => setDepuis(e.target.value)} />
-        </div>
-        <div className="field">
-          <label>Jusqu’à</label>
-          <input type="date" value={jusquA} onChange={(e) => setJusquA(e.target.value)} />
-        </div>
+        <button
+          type="button"
+          className="compta-btn-reset"
+          onClick={reinitialiserFiltres}
+          disabled={!q && !sens && !depuis && !jusquA}
+        >
+          <span aria-hidden="true">↺</span>
+          Réinitialiser
+        </button>
       </div>
 
       {error && (
@@ -962,16 +1130,16 @@ function TransactionsTab() {
           onRetry={() => refetch()}
         />
       ) : (
-        <div className="table-wrapper">
-          <table>
+        <div className="table-wrapper compta-table-wrap">
+          <table className="compta-table compta-table-tx">
             <thead>
               <tr>
                 <th>Date et heure</th>
                 <th>N° PDV</th>
                 <th>PDV</th>
-                <th>Envoie</th>
-                <th>Retour</th>
-                <th>Solde UV</th>
+                <th className="compta-th-right">Envoie</th>
+                <th className="compta-th-right">Retour</th>
+                <th className="compta-th-right">Solde UV</th>
                 <th>Gestionnaire</th>
                 <th>Superviseur</th>
                 <th>Zone</th>
@@ -980,12 +1148,32 @@ function TransactionsTab() {
             <tbody>
               {items.map((l) => (
                 <tr key={l.id}>
-                  <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(l.date_heure)}</td>
-                  <td style={{ fontWeight: 700 }}>{l.numero_pdv}</td>
+                  <td className="compta-nowrap">{fmtDate(l.date_heure)}</td>
+                  <td className="compta-tx-pdvnum">{l.numero_pdv}</td>
                   <td>{l.pdv_nom || '—'}</td>
-                  <td className="compta-montant" style={{ whiteSpace: 'nowrap' }}>{fmtMontant(l.envoie)}</td>
-                  <td className="compta-montant" style={{ whiteSpace: 'nowrap' }}>{fmtMontant(l.retour)}</td>
-                  <td className="compta-montant" style={{ whiteSpace: 'nowrap' }}>{fmtMontant(l.solde_uv)}</td>
+                  <td className="compta-montant compta-tx-montant">
+                    {Number(l.envoie) > 0 ? (
+                      <span className="compta-tx-amount">
+                        <span className="compta-badge compta-badge-envoie">ENVOIE</span>
+                        <strong>{fmtMontant(l.envoie)}</strong>
+                      </span>
+                    ) : (
+                      <span className="compta-muted">—</span>
+                    )}
+                  </td>
+                  <td className="compta-montant compta-tx-montant">
+                    {Number(l.retour) > 0 ? (
+                      <span className="compta-tx-amount">
+                        <span className="compta-badge compta-badge-retour">RETOUR</span>
+                        <strong>{fmtMontant(l.retour)}</strong>
+                      </span>
+                    ) : (
+                      <span className="compta-muted">—</span>
+                    )}
+                  </td>
+                  <td className="compta-montant compta-tx-montant">
+                    <span className="compta-tx-solde">{fmtMontant(l.solde_uv)}</span>
+                  </td>
                   <td>{l.gestionnaire || '—'}</td>
                   <td>{l.superviseur || '—'}</td>
                   <td>{l.zone || '—'}</td>
@@ -996,14 +1184,17 @@ function TransactionsTab() {
         </div>
       )}
 
-      <div className="compta-pagination">
-        {isFetching && !isLoading && <span>Mise à jour…</span>}
-        <span>
-          {count} ligne(s) · page {page + 1} / {totalPages}
+      <div className="compta-pagination compta-pagination-modern">
+        {isFetching && !isLoading && (
+          <span className="compta-pagination-updating">Mise à jour…</span>
+        )}
+        <span className="compta-pagination-count">{count} ligne(s)</span>
+        <span className="compta-pagination-pages">
+          Page {page + 1} / {totalPages}
         </span>
         <button
           type="button"
-          className="btn btn-ghost btn-sm"
+          className="btn btn-ghost btn-sm compta-pagination-btn"
           onClick={() => setPage((p) => Math.max(0, p - 1))}
           disabled={page <= 0}
         >
@@ -1011,7 +1202,7 @@ function TransactionsTab() {
         </button>
         <button
           type="button"
-          className="btn btn-ghost btn-sm"
+          className="btn btn-ghost btn-sm compta-pagination-btn"
           onClick={() => setPage((p) => p + 1)}
           disabled={page + 1 >= totalPages}
         >
@@ -1867,66 +2058,75 @@ function EspecesTab() {
         texte="Saisie des espèces : Rentrée = argent qui entre dans notre caisse, Sortie = argent qui en sort. Choisissez le mode (espèces, banque, chèque) et le n° de reçu. Un aperçu s'affiche avant validation ; la modification reste possible 7 jours."
       />
       {isSuperviseur && <DeclarationSoldeJour />}
-      <div className="compta-card">
+      <div className="compta-card compta-espece-form-card">
         <div className="compta-head-row">
           <div>
-            <h2 style={{ margin: 0 }}>
+            <h2 className="compta-card-title">
               {editing
                 ? `Modifier l’opération #${editing.id}`
                 : 'Saisie d’une opération en espèces'}
             </h2>
-            <p className="compta-hint" style={{ margin: '4px 0 0' }}>
+            <p className="compta-hint compta-card-sub">
               Aperçu obligatoire avant enregistrement. Modification et annulation possibles
               pendant 7 jours après création.
             </p>
           </div>
           {editing && (
-            <button type="button" className="btn btn-ghost btn-sm" onClick={cancelEdit}>
+            <button type="button" className="btn compta-btn-secondary btn-sm" onClick={cancelEdit}>
               Annuler la modification
             </button>
           )}
         </div>
 
-        {error && <div className="compta-error">{error}</div>}
-        {success && <div className="compta-success">{success}</div>}
+        {error && (
+          <div className="compta-error">
+            <span className="compta-alert-icon" aria-hidden="true">⚠️</span>
+            <span>{error}</span>
+          </div>
+        )}
+        {success && (
+          <div className="compta-success">
+            <span className="compta-alert-icon" aria-hidden="true">✅</span>
+            <span>{success}</span>
+          </div>
+        )}
 
         {apercu ? (
-          <div className="compta-recap">
-            <h3>Aperçu de l’opération</h3>
-            <div className="compta-recap-grid">
+          <div className="compta-receipt">
+            <div className="compta-receipt-head">
               <div>
-                <span className="label">PDV</span>
-                <span className="value">
+                <span className="compta-receipt-eyebrow">Aperçu de l’opération</span>
+                <h3 className="compta-receipt-title">
+                  {apercu.editingId
+                    ? `Modification de l’opération #${apercu.editingId}`
+                    : 'Nouvelle opération'}
+                </h3>
+              </div>
+              <span
+                className={`compta-receipt-type ${
+                  apercu.payload.type === 'RENTREE' ? 'is-rentree' : 'is-sortie'
+                }`}
+              >
+                {ESPECE_TYPE_LABELS[apercu.payload.type] || apercu.payload.type}
+              </span>
+            </div>
+            <div className="compta-receipt-amount">
+              <Montant valeur={apercu.payload.montant} />
+            </div>
+            <dl className="compta-receipt-rows">
+              <div className="compta-receipt-row">
+                <dt>PDV</dt>
+                <dd>
                   {selectedPdv ? `${selectedPdv.numero_pdv} — ${selectedPdv.nom}` : '—'}
-                </span>
+                </dd>
               </div>
-              <div>
-                <span className="label">Date</span>
-                <span className="value">{fmtDateJour(apercu.payload.date)}</span>
+              <div className="compta-receipt-row">
+                <dt>Date</dt>
+                <dd>{fmtDateJour(apercu.payload.date)}</dd>
               </div>
-              <div>
-                <span className="label">Type</span>
-                <span className="value">
-                  <span
-                    className={`compta-badge ${
-                      apercu.payload.type === 'RENTREE'
-                        ? 'compta-badge-vert'
-                        : 'compta-badge-rouge'
-                    }`}
-                  >
-                    {ESPECE_TYPE_LABELS[apercu.payload.type] || apercu.payload.type}
-                  </span>
-                </span>
-              </div>
-              <div>
-                <span className="label">Montant</span>
-                <span className="value">
-                  <Montant valeur={apercu.payload.montant} />
-                </span>
-              </div>
-              <div>
-                <span className="label">Mode</span>
-                <span className="value">
+              <div className="compta-receipt-row">
+                <dt>Mode de paiement</dt>
+                <dd>
                   {ESPECE_MODE_LABELS[apercu.payload.mode] || apercu.payload.mode}
                   {apercu.payload.mode === 'BANQUE' && apercu.payload.nom_banque
                     ? ` — ${apercu.payload.nom_banque}`
@@ -1934,17 +2134,17 @@ function EspecesTab() {
                   {apercu.payload.mode === 'CHEQUE' && apercu.payload.num_cheque
                     ? ` — N° ${apercu.payload.num_cheque}`
                     : ''}
-                </span>
+                </dd>
               </div>
-              <div>
-                <span className="label">N° de reçu</span>
-                <span className="value">{apercu.payload.num_recu || '—'}</span>
+              <div className="compta-receipt-row">
+                <dt>N° de reçu</dt>
+                <dd>{apercu.payload.num_recu || '—'}</dd>
               </div>
-            </div>
-            <div className="compta-actions">
+            </dl>
+            <div className="compta-receipt-actions">
               <button
                 type="button"
-                className="btn btn-primary"
+                className="btn btn-primary compta-btn-confirm"
                 onClick={handleConfirm}
                 disabled={saving}
               >
@@ -1956,7 +2156,7 @@ function EspecesTab() {
               </button>
               <button
                 type="button"
-                className="btn btn-ghost"
+                className="btn compta-btn-secondary"
                 onClick={() => setApercu(null)}
                 disabled={saving}
               >
@@ -1966,26 +2166,99 @@ function EspecesTab() {
           </div>
         ) : (
           <>
-            <div className="compta-form-grid">
-              <div className="field">
-                <label>Date</label>
+            <div className="compta-espece-form-grid">
+              <div className="compta-field compta-span-2">
+                <label>Type d’opération</label>
+                <div
+                  className="compta-segmented compta-segmented-type"
+                  role="group"
+                  aria-label="Type d’opération"
+                >
+                  <button
+                    type="button"
+                    className={`compta-seg-btn compta-seg-rentree${form.type === 'RENTREE' ? ' is-active' : ''}`}
+                    aria-pressed={form.type === 'RENTREE'}
+                    onClick={() => setFormField('type', 'RENTREE')}
+                  >
+                    <span className="compta-seg-icon" aria-hidden="true">⬇️</span>
+                    <span className="compta-seg-label">Rentrée</span>
+                    <span className="compta-seg-sub">Entrée en caisse</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`compta-seg-btn compta-seg-sortie${form.type === 'SORTIE' ? ' is-active' : ''}`}
+                    aria-pressed={form.type === 'SORTIE'}
+                    onClick={() => setFormField('type', 'SORTIE')}
+                  >
+                    <span className="compta-seg-icon" aria-hidden="true">⬆️</span>
+                    <span className="compta-seg-label">Sortie</span>
+                    <span className="compta-seg-sub">Sortie de caisse</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="compta-field compta-span-2">
+                <label>Mode de paiement</label>
+                <div
+                  className="compta-segmented compta-segmented-mode"
+                  role="group"
+                  aria-label="Mode de paiement"
+                >
+                  {ESPECE_MODES.map((m) => (
+                    <button
+                      key={m.value}
+                      type="button"
+                      className={`compta-seg-btn compta-seg-mode${form.mode === m.value ? ' is-active' : ''}`}
+                      aria-pressed={form.mode === m.value}
+                      onClick={() => setFormField('mode', m.value)}
+                    >
+                      <span className="compta-seg-icon" aria-hidden="true">{m.icon}</span>
+                      <span className="compta-seg-label">{m.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="compta-field">
+                <label htmlFor="compta-espece-date">Date</label>
                 <input
+                  id="compta-espece-date"
                   type="date"
+                  className="compta-input compta-input-date"
                   value={form.date}
                   onChange={(e) => setFormField('date', e.target.value)}
                 />
               </div>
 
-              <div className="field" style={{ gridColumn: 'span 2' }}>
-                <label>PDV (recherche à partir de 2 chiffres)</label>
+              <div className="compta-field">
+                <label htmlFor="compta-espece-montant">Montant (FCFA entier)</label>
+                <div className="compta-amount-wrap">
+                  <input
+                    id="compta-espece-montant"
+                    type="number"
+                    min="1"
+                    step="1"
+                    inputMode="numeric"
+                    className="compta-input compta-input-amount"
+                    value={form.montant}
+                    onChange={(e) => setFormField('montant', e.target.value)}
+                    placeholder="Ex. 150000"
+                  />
+                  <span className="compta-amount-suffix" aria-hidden="true">FCFA</span>
+                </div>
+              </div>
+
+              <div className="compta-field compta-span-2">
+                <label htmlFor="compta-espece-pdv">PDV (recherche à partir de 2 chiffres)</label>
                 {selectedPdv ? (
                   <div className="compta-pdv-selected">
-                    <span>
-                      <strong>{selectedPdv.numero_pdv}</strong> — {selectedPdv.nom}
+                    <span className="compta-pdv-selected-info">
+                      <span className="compta-pdv-num-badge">{selectedPdv.numero_pdv}</span>
+                      <span className="compta-pdv-selected-nom">{selectedPdv.nom}</span>
                     </span>
                     <button
                       type="button"
-                      className="btn btn-ghost btn-sm"
+                      className="btn compta-btn-secondary btn-sm"
                       onClick={() => {
                         setSelectedPdv(null);
                         setPdvSearch('');
@@ -1996,47 +2269,62 @@ function EspecesTab() {
                   </div>
                 ) : (
                   <>
-                    <input
-                      type="text"
-                      value={pdvSearch}
-                      onChange={(e) => setPdvSearch(e.target.value)}
-                      placeholder="N° PDV ou nom du PDV…"
-                    />
+                    <div className="compta-input-wrap">
+                      <span className="compta-input-icon" aria-hidden="true">🔍</span>
+                      <input
+                        id="compta-espece-pdv"
+                        type="text"
+                        className="compta-input"
+                        value={pdvSearch}
+                        onChange={(e) => setPdvSearch(e.target.value)}
+                        placeholder="N° PDV ou nom du PDV…"
+                        autoComplete="off"
+                      />
+                    </div>
                     {term.length > 0 && term.length < 2 && (
-                      <div className="compta-hint" style={{ margin: 0 }}>
+                      <div className="compta-field-note">
                         Saisissez au moins 2 caractères.
                       </div>
                     )}
                     {term.length >= 2 && pdvFetching && (
-                      <div className="compta-hint" style={{ margin: 0 }}>Recherche…</div>
+                      <div className="compta-field-note">Recherche…</div>
                     )}
-                    {pdvError && <div className="compta-error">{apiError(pdvError)}</div>}
+                    {pdvError && (
+                      <div className="compta-error">
+                        <span className="compta-alert-icon" aria-hidden="true">⚠️</span>
+                        <span>{apiError(pdvError)}</span>
+                      </div>
+                    )}
                     {term.length >= 2 && !pdvFetching
                       && !pdvError
                       && (pdvResults || []).length === 0 && (
-                        <div className="compta-hint" style={{ margin: 0 }}>
-                          Aucun PDV trouvé.
-                        </div>
+                        <div className="compta-field-note">Aucun PDV trouvé.</div>
                       )}
                     {(pdvResults || []).length > 0 && (
-                      <div className="compta-result-list">
+                      <div
+                        className="compta-pdv-suggestions"
+                        role="listbox"
+                        aria-label="Suggestions de PDV"
+                      >
                         {(pdvResults || []).map((p) => (
                           <button
                             key={p.id}
                             type="button"
-                            className="compta-result-item"
+                            className="compta-pdv-suggestion"
+                            role="option"
+                            aria-selected="false"
                             onClick={() => selectPdv(p)}
                           >
-                            <span>
-                              <span className="nom">{p.numero_pdv} — {p.nom}</span>
-                              <br />
-                              <span className="meta">
+                            <span className="compta-pdv-suggestion-num">{p.numero_pdv}</span>
+                            <span className="compta-pdv-suggestion-body">
+                              <span className="compta-pdv-suggestion-nom">{p.nom}</span>
+                              <span className="compta-pdv-suggestion-meta">
                                 {[p.zone, p.quartier, p.superviseur]
                                   .filter(Boolean)
                                   .join(' · ') || '—'}
                               </span>
                             </span>
-                            <span className="meta">Sélectionner →</span>
+                            <span className="compta-pdv-suggestion-arrow" aria-hidden="true">→</span>
                           </button>
                         ))}
                       </div>
@@ -2045,47 +2333,25 @@ function EspecesTab() {
                 )}
               </div>
 
-              <div className="field">
-                <label>Type</label>
-                <select
-                  value={form.type}
-                  onChange={(e) => setFormField('type', e.target.value)}
-                >
-                  <option value="RENTREE">Rentrée (entrée en caisse)</option>
-                  <option value="SORTIE">Sortie (sortie de caisse)</option>
-                </select>
-              </div>
-
-              <div className="field">
-                <label>Montant (FCFA entier)</label>
+              <div className={`compta-field${form.mode === 'ESPECES' ? ' compta-span-2' : ''}`}>
+                <label htmlFor="compta-espece-recu">N° de reçu</label>
                 <input
-                  type="number"
-                  min="1"
-                  step="1"
-                  inputMode="numeric"
-                  value={form.montant}
-                  onChange={(e) => setFormField('montant', e.target.value)}
-                  placeholder="Ex. 150000"
+                  id="compta-espece-recu"
+                  type="text"
+                  className="compta-input"
+                  value={form.num_recu}
+                  onChange={(e) => setFormField('num_recu', e.target.value)}
+                  placeholder="Ex. REC-2025-001"
                 />
               </div>
 
-              <div className="field">
-                <label>Mode de paiement</label>
-                <select
-                  value={form.mode}
-                  onChange={(e) => setFormField('mode', e.target.value)}
-                >
-                  <option value="ESPECES">Espèces</option>
-                  <option value="BANQUE">Banque</option>
-                  <option value="CHEQUE">Chèque</option>
-                </select>
-              </div>
-
               {form.mode === 'BANQUE' && (
-                <div className="field">
-                  <label>Nom de la banque</label>
+                <div className="compta-field compta-cond-field">
+                  <label htmlFor="compta-espece-banque">Nom de la banque</label>
                   <input
+                    id="compta-espece-banque"
                     type="text"
+                    className="compta-input"
                     value={form.nom_banque}
                     onChange={(e) => setFormField('nom_banque', e.target.value)}
                     placeholder="Ex. BOA, Ecobank…"
@@ -2094,30 +2360,26 @@ function EspecesTab() {
               )}
 
               {form.mode === 'CHEQUE' && (
-                <div className="field">
-                  <label>N° du chèque</label>
+                <div className="compta-field compta-cond-field">
+                  <label htmlFor="compta-espece-cheque">N° du chèque</label>
                   <input
+                    id="compta-espece-cheque"
                     type="text"
+                    className="compta-input"
                     value={form.num_cheque}
                     onChange={(e) => setFormField('num_cheque', e.target.value)}
                     placeholder="Ex. 0023456"
                   />
                 </div>
               )}
-
-              <div className="field">
-                <label>N° de reçu</label>
-                <input
-                  type="text"
-                  value={form.num_recu}
-                  onChange={(e) => setFormField('num_recu', e.target.value)}
-                  placeholder="Ex. REC-2025-001"
-                />
-              </div>
             </div>
 
-            <div className="compta-actions">
-              <button type="button" className="btn btn-primary" onClick={handleApercu}>
+            <div className="compta-actions compta-espece-actions">
+              <button
+                type="button"
+                className="btn btn-primary compta-btn-confirm"
+                onClick={handleApercu}
+              >
                 Aperçu
               </button>
             </div>
@@ -2125,71 +2387,105 @@ function EspecesTab() {
         )}
       </div>
 
-      <div className="compta-card">
+      <div className="compta-card compta-espece-list-card">
         <div className="compta-head-row">
           <div>
-            <h2 style={{ margin: 0 }}>Opérations espèces</h2>
-            <p className="compta-hint" style={{ margin: '4px 0 0' }}>
+            <h2 className="compta-card-title">Opérations espèces</h2>
+            <p className="compta-hint compta-card-sub">
               Triées par date décroissante. Les opérations annulées ne sont pas comptées
               dans les totaux.
             </p>
           </div>
         </div>
 
-        <div className="compta-grid">
-          <Stat label="Total rentrées" value={<Montant valeur={totalRentrees} />} tone="vert" />
-          <Stat label="Total sorties" value={<Montant valeur={totalSorties} />} tone="rouge" />
-          <Stat label="Solde espèces" value={<Montant valeur={soldeEspeces} />} tone="orange" />
+        <div className="compta-totaux">
+          <div className="compta-total compta-total-rentree">
+            <span className="compta-total-label">Total rentrées</span>
+            <span className="compta-total-value">
+              <Montant valeur={totalRentrees} />
+            </span>
+          </div>
+          <div className="compta-total compta-total-sortie">
+            <span className="compta-total-label">Total sorties</span>
+            <span className="compta-total-value">
+              <Montant valeur={totalSorties} />
+            </span>
+          </div>
+          <div className="compta-total compta-total-solde">
+            <span className="compta-total-label">Solde espèces</span>
+            <span className="compta-total-value">
+              <Montant valeur={soldeEspeces} />
+            </span>
+          </div>
         </div>
 
-        <div className="compta-filters">
-          <div className="field" style={{ minWidth: 130 }}>
-            <label>Type</label>
-            <select
-              value={filters.type}
-              onChange={(e) => setFilter('type', e.target.value)}
-            >
-              <option value="">Tous</option>
-              <option value="RENTREE">Rentrées</option>
-              <option value="SORTIE">Sorties</option>
-            </select>
+        <div className="compta-filter-bar compta-espece-filter-bar">
+          <div className="compta-field compta-field-sm">
+            <label htmlFor="compta-espece-filter-type">Type</label>
+            <div className="compta-select-wrap">
+              <select
+                id="compta-espece-filter-type"
+                className="compta-select"
+                value={filters.type}
+                onChange={(e) => setFilter('type', e.target.value)}
+              >
+                <option value="">Tous</option>
+                <option value="RENTREE">Rentrées</option>
+                <option value="SORTIE">Sorties</option>
+              </select>
+              <span className="compta-select-chevron" aria-hidden="true" />
+            </div>
           </div>
-          <div className="field" style={{ minWidth: 130 }}>
-            <label>Statut</label>
-            <select
-              value={filters.statut}
-              onChange={(e) => setFilter('statut', e.target.value)}
-            >
-              <option value="">Tous</option>
-              <option value="BROUILLON">Brouillon</option>
-              <option value="VALIDE">Validé</option>
-              <option value="ANNULEE">Annulée</option>
-            </select>
+          <div className="compta-field compta-field-sm">
+            <label htmlFor="compta-espece-filter-statut">Statut</label>
+            <div className="compta-select-wrap">
+              <select
+                id="compta-espece-filter-statut"
+                className="compta-select"
+                value={filters.statut}
+                onChange={(e) => setFilter('statut', e.target.value)}
+              >
+                <option value="">Tous</option>
+                <option value="BROUILLON">Brouillon</option>
+                <option value="VALIDE">Validé</option>
+                <option value="ANNULEE">Annulée</option>
+              </select>
+              <span className="compta-select-chevron" aria-hidden="true" />
+            </div>
           </div>
-          <div className="field">
-            <label>Depuis</label>
+          <div className="compta-field compta-field-date">
+            <label htmlFor="compta-espece-filter-depuis">Depuis</label>
             <input
+              id="compta-espece-filter-depuis"
               type="date"
+              className="compta-input compta-input-date"
               value={filters.depuis}
               onChange={(e) => setFilter('depuis', e.target.value)}
             />
           </div>
-          <div className="field">
-            <label>Jusqu’à</label>
+          <div className="compta-field compta-field-date">
+            <label htmlFor="compta-espece-filter-jusqua">Jusqu’à</label>
             <input
+              id="compta-espece-filter-jusqua"
               type="date"
+              className="compta-input compta-input-date"
               value={filters.jusquA}
               onChange={(e) => setFilter('jusquA', e.target.value)}
             />
           </div>
-          <div className="field" style={{ flex: 1, minWidth: 220 }}>
-            <label>Recherche (PDV, reçu, banque, auteur)</label>
-            <input
-              type="text"
-              value={filters.q}
-              onChange={(e) => setFilter('q', e.target.value)}
-              placeholder="Ex. 1234, REC-2025-001, BOA…"
-            />
+          <div className="compta-field compta-field-search">
+            <label htmlFor="compta-espece-filter-q">Recherche (PDV, reçu, banque, auteur)</label>
+            <div className="compta-input-wrap">
+              <span className="compta-input-icon" aria-hidden="true">🔍</span>
+              <input
+                id="compta-espece-filter-q"
+                type="text"
+                className="compta-input"
+                value={filters.q}
+                onChange={(e) => setFilter('q', e.target.value)}
+                placeholder="Ex. 1234, REC-2025-001, BOA…"
+              />
+            </div>
           </div>
         </div>
 
@@ -2217,134 +2513,117 @@ function EspecesTab() {
             onRetry={() => refetch()}
           />
         ) : (
-          <div className="table-wrapper">
-            <table>
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>PDV</th>
-                  <th>Type</th>
-                  <th>Montant</th>
-                  <th>Mode</th>
-                  <th>N° reçu</th>
-                  <th>Auteur</th>
-                  <th>Statut</th>
-                  <th>Délai</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((it) => {
-                  const modifiable = it.modifiable !== undefined
-                    ? it.modifiable
-                    : it.modifiable_encore_jours > 0
-                      && it.statut !== 'ANNULEE'
-                      && it.statut !== 'APPROUVEE';
-                  return (
-                    <tr key={it.id}>
-                      <td style={{ whiteSpace: 'nowrap' }}>{fmtDateJour(it.date)}</td>
-                      <td>
-                        <div className="compta-pdv-cell">
-                          <span className="num">{it.pdv_numero || '—'}</span>
-                          <span className="nom">{it.pdv_nom || '—'}</span>
-                        </div>
-                      </td>
-                      <td>
-                        <span
-                          className={`compta-badge ${
-                            it.type === 'RENTREE'
-                              ? 'compta-badge-vert'
-                              : 'compta-badge-rouge'
-                          }`}
-                        >
-                          {ESPECE_TYPE_LABELS[it.type] || it.type}
-                        </span>
-                      </td>
-                      <td
-                        className="compta-montant"
-                        style={{ whiteSpace: 'nowrap', fontWeight: 700 }}
+          <div className="compta-op-list">
+            {items.map((it) => {
+              const modifiable = it.modifiable !== undefined
+                ? it.modifiable
+                : it.modifiable_encore_jours > 0
+                  && it.statut !== 'ANNULEE'
+                  && it.statut !== 'APPROUVEE';
+              return (
+                <article
+                  key={it.id}
+                  className={`compta-op-card${it.type === 'RENTREE' ? ' is-rentree' : ' is-sortie'}${it.statut === 'ANNULEE' ? ' is-cancelled' : ''}`}
+                >
+                  <div className="compta-op-main">
+                    <div className="compta-op-pdv">
+                      <span className="compta-op-pdvnum">{it.pdv_numero || '—'}</span>
+                      <span className="compta-op-pdvnom">{it.pdv_nom || '—'}</span>
+                    </div>
+                    <div className="compta-op-amounts">
+                      <span
+                        className={`compta-badge ${
+                          it.type === 'RENTREE' ? 'compta-badge-vert' : 'compta-badge-rouge'
+                        }`}
                       >
-                        {fmtMontant(it.montant)}
-                      </td>
-                      <td style={{ whiteSpace: 'nowrap' }}>
-                        {ESPECE_MODE_LABELS[it.mode] || it.mode}
-                        {it.mode === 'BANQUE' && it.nom_banque ? (
-                          <div className="compta-hint" style={{ margin: 0 }}>
-                            {it.nom_banque}
-                          </div>
-                        ) : null}
-                        {it.mode === 'CHEQUE' && it.num_cheque ? (
-                          <div className="compta-hint" style={{ margin: 0 }}>
-                            N° {it.num_cheque}
-                          </div>
-                        ) : null}
-                      </td>
-                      <td style={{ whiteSpace: 'nowrap' }}>{it.num_recu || '—'}</td>
-                      <td style={{ whiteSpace: 'nowrap' }}>{it.auteur_nom || '—'}</td>
-                      <td>
-                        <span className={`compta-badge ${statutBadgeClass(it.statut)}`}>
-                          {ESPECE_STATUT_LABELS[it.statut] || it.statut}
-                        </span>
-                      </td>
-                      <td style={{ whiteSpace: 'nowrap' }}>
-                        {modifiable
-                          ? `modifiable encore ${it.modifiable_encore_jours} j`
-                          : 'Verrouillé'}
-                      </td>
-                      <td>
-                        <div className="compta-table-actions">
-                          {it.statut === 'BROUILLON' && (
-                            <button
-                              type="button"
-                              className="btn btn-primary btn-sm"
-                              onClick={() => validerOperation(it)}
-                            >
-                              Valider
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={() => startEdit(it)}
-                            disabled={!modifiable}
-                            title={!modifiable ? 'Verrouillé' : undefined}
-                          >
-                            Modifier
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={() => annulerOperation(it)}
-                            disabled={!modifiable}
-                            title={!modifiable ? 'Verrouillé' : undefined}
-                          >
-                            Annuler
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={() => setHisto(it)}
-                          >
-                            Historique
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                        {ESPECE_TYPE_LABELS[it.type] || it.type}
+                      </span>
+                      <strong className="compta-op-montant">
+                        {fmtMontant(it.montant)}{' '}
+                        <span className="compta-op-devise">FCFA</span>
+                      </strong>
+                    </div>
+                  </div>
+                  <div className="compta-op-meta">
+                    <span className="compta-op-date">
+                      <span aria-hidden="true">🗓️</span> {fmtDateJour(it.date)}
+                    </span>
+                    <span className="compta-chip compta-chip-mode">
+                      <span aria-hidden="true">{ESPECE_MODE_ICONS[it.mode] || '💳'}</span>
+                      {ESPECE_MODE_LABELS[it.mode] || it.mode}
+                    </span>
+                    {it.mode === 'BANQUE' && it.nom_banque ? (
+                      <span className="compta-op-extra">{it.nom_banque}</span>
+                    ) : null}
+                    {it.mode === 'CHEQUE' && it.num_cheque ? (
+                      <span className="compta-op-extra">N° {it.num_cheque}</span>
+                    ) : null}
+                    <span className="compta-op-extra">N° reçu : {it.num_recu || '—'}</span>
+                    <span className="compta-op-extra">👤 {it.auteur_nom || '—'}</span>
+                    <span className={`compta-badge ${statutBadgeClass(it.statut)}`}>
+                      {ESPECE_STATUT_LABELS[it.statut] || it.statut}
+                    </span>
+                    <span
+                      className={`compta-op-delai ${modifiable ? 'is-modifiable' : 'is-locked'}`}
+                    >
+                      {modifiable
+                        ? `modifiable encore ${it.modifiable_encore_jours} j`
+                        : 'Verrouillé'}
+                    </span>
+                  </div>
+                  <div className="compta-op-actions">
+                    {it.statut === 'BROUILLON' && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => validerOperation(it)}
+                      >
+                        Valider
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn compta-btn-secondary btn-sm"
+                      onClick={() => startEdit(it)}
+                      disabled={!modifiable}
+                      title={!modifiable ? 'Verrouillé' : undefined}
+                    >
+                      Modifier
+                    </button>
+                    <button
+                      type="button"
+                      className="btn compta-btn-danger btn-sm"
+                      onClick={() => annulerOperation(it)}
+                      disabled={!modifiable}
+                      title={!modifiable ? 'Verrouillé' : undefined}
+                    >
+                      Annuler
+                    </button>
+                    <button
+                      type="button"
+                      className="btn compta-btn-secondary btn-sm"
+                      onClick={() => setHisto(it)}
+                    >
+                      Historique
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
           </div>
         )}
 
-        <div className="compta-pagination">
-          {isFetching && !isLoading && <span>Mise à jour…</span>}
-          <span>
-            {count} opération(s) · page {page + 1} / {totalPages}
+        <div className="compta-pagination compta-pagination-modern">
+          {isFetching && !isLoading && (
+            <span className="compta-pagination-updating">Mise à jour…</span>
+          )}
+          <span className="compta-pagination-count">{count} opération(s)</span>
+          <span className="compta-pagination-pages">
+            Page {page + 1} / {totalPages}
           </span>
           <button
             type="button"
-            className="btn btn-ghost btn-sm"
+            className="btn btn-ghost btn-sm compta-pagination-btn"
             onClick={() => setPage((p) => Math.max(0, p - 1))}
             disabled={page <= 0}
           >
@@ -2352,7 +2631,7 @@ function EspecesTab() {
           </button>
           <button
             type="button"
-            className="btn btn-ghost btn-sm"
+            className="btn btn-ghost btn-sm compta-pagination-btn"
             onClick={() => setPage((p) => p + 1)}
             disabled={page + 1 >= totalPages}
           >

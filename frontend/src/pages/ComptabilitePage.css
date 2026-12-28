@@ -1443,3 +1443,1707 @@
     font-size: 12px;
   }
 }
+
+/* =============================================================================
+   Refonte visuelle ciblée — Import / Transactions UV / Rentrées-Sorties
+   ============================================================================= */
+
+/* ── Champs, selects et dates modernes ───────────────────────────────────── */
+
+.compta-page .compta-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.compta-page .compta-field > label {
+  display: block;
+  margin: 0;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--text-muted);
+}
+
+.compta-page input.compta-input,
+.compta-page select.compta-select,
+.compta-page input.compta-input-date {
+  box-sizing: border-box;
+  width: 100%;
+  height: 42px;
+  padding: 0 12px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-primary);
+  font-family: 'Inter', sans-serif;
+  font-size: 12.5px;
+  line-height: 1.2;
+  outline: none;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+}
+
+.compta-page input.compta-input::placeholder {
+  color: var(--text-muted);
+}
+
+.compta-page input.compta-input:hover,
+.compta-page select.compta-select:hover,
+.compta-page input.compta-input-date:hover {
+  border-color: rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.055);
+}
+
+.compta-page input.compta-input:focus,
+.compta-page select.compta-select:focus,
+.compta-page input.compta-input-date:focus {
+  border-color: #FF6900;
+  background: rgba(255, 105, 0, 0.055);
+  box-shadow: 0 0 0 3px rgba(255, 105, 0, 0.16);
+}
+
+.compta-page input.compta-input:disabled,
+.compta-page select.compta-select:disabled,
+.compta-page input.compta-input-date:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.compta-page input.compta-input-date {
+  color-scheme: dark;
+  padding: 0 10px;
+}
+
+.compta-page input.compta-input-date::-webkit-calendar-picker-indicator {
+  cursor: pointer;
+  opacity: 0.75;
+  filter: invert(48%) sepia(96%) saturate(2435%) hue-rotate(1deg) brightness(102%) contrast(104%);
+}
+
+.compta-page select.compta-select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 38px;
+  cursor: pointer;
+}
+
+.compta-page select.compta-select option {
+  background: #15151f;
+  color: #f0f0f0;
+}
+
+.compta-page .compta-select-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.compta-select-chevron {
+  position: absolute;
+  right: 15px;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid var(--text-muted);
+  border-bottom: 2px solid var(--text-muted);
+  transform: translateY(-70%) rotate(45deg);
+  pointer-events: none;
+  transition: border-color 0.18s ease;
+}
+
+.compta-select-wrap:focus-within .compta-select-chevron {
+  border-color: #FF6900;
+}
+
+.compta-select-wrap .compta-select:disabled ~ .compta-select-chevron {
+  opacity: 0.4;
+}
+
+.compta-page .compta-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.compta-page .compta-input-wrap .compta-input-icon {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 12px;
+  line-height: 1;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.compta-page .compta-input-wrap input.compta-input {
+  padding-left: 36px;
+}
+
+.compta-page .compta-field-note {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+/* ── Boutons ──────────────────────────────────────────────────────────────── */
+
+.compta-page .compta-btn-secondary {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--text-primary);
+}
+
+.compta-page .compta-btn-secondary:hover:not(:disabled) {
+  border-color: rgba(255, 105, 0, 0.55);
+  background: rgba(255, 105, 0, 0.08);
+  color: #ffb37a;
+}
+
+.compta-page .compta-btn-danger {
+  background: rgba(255, 71, 87, 0.08);
+  border: 1px solid rgba(255, 71, 87, 0.3);
+  color: #ff8a95;
+}
+
+.compta-page .compta-btn-danger:hover:not(:disabled) {
+  border-color: rgba(255, 71, 87, 0.6);
+  background: rgba(255, 71, 87, 0.16);
+  color: #ffb3ba;
+}
+
+.compta-page .compta-btn-confirm {
+  background: linear-gradient(135deg, #FF6900 0%, #ff8c3a 100%);
+  box-shadow: 0 8px 22px rgba(255, 105, 0, 0.28);
+}
+
+.compta-page .compta-btn-confirm:disabled {
+  box-shadow: none;
+}
+
+/* ── Cartes / titres utilitaires ─────────────────────────────────────────── */
+
+.compta-page .compta-card-title {
+  margin: 0;
+}
+
+.compta-page .compta-card-sub {
+  margin: 4px 0 0;
+}
+
+.compta-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.compta-page .compta-card-head h2 {
+  margin: 0;
+}
+
+.compta-page .btn:disabled {
+  transform: none;
+  box-shadow: none;
+  filter: none;
+}
+
+.compta-page .compta-import-manager select.compta-select,
+.compta-page .compta-import-manager input.compta-input {
+  height: 44px;
+}
+
+/* ── Import : gestionnaire + zone de dépôt ───────────────────────────────── */
+
+.compta-import-manager {
+  max-width: 460px;
+  margin: 12px 0 4px;
+}
+
+.compta-dropzone {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0;
+  margin: 16px 0 14px;
+  border: 1.5px dashed rgba(255, 105, 0, 0.5);
+  border-radius: 16px;
+  background:
+    radial-gradient(600px 160px at 50% 0%, rgba(255, 105, 0, 0.1), transparent 70%),
+    rgba(255, 255, 255, 0.015);
+  cursor: pointer;
+  text-align: center;
+  transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
+}
+
+.compta-dropzone:hover {
+  border-color: rgba(255, 105, 0, 0.85);
+  background:
+    radial-gradient(600px 160px at 50% 0%, rgba(255, 105, 0, 0.16), transparent 70%),
+    rgba(255, 105, 0, 0.05);
+  box-shadow: 0 0 0 4px rgba(255, 105, 0, 0.08);
+}
+
+.compta-dropzone.is-dragover {
+  border-color: #FF6900;
+  background:
+    radial-gradient(600px 180px at 50% 0%, rgba(255, 105, 0, 0.22), transparent 72%),
+    rgba(255, 105, 0, 0.12);
+  box-shadow: 0 0 0 4px rgba(255, 105, 0, 0.16), 0 0 40px rgba(255, 105, 0, 0.28);
+  transform: translateY(-2px);
+}
+
+.compta-dropzone.has-file {
+  border-style: solid;
+  border-color: rgba(255, 105, 0, 0.4);
+}
+
+.compta-dropzone.is-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.compta-dropzone.is-disabled .compta-dropzone-label {
+  cursor: not-allowed;
+}
+
+.compta-dropzone-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  opacity: 0;
+}
+
+.compta-dropzone-label {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  padding: 26px 18px;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.compta-dropzone.has-file .compta-dropzone-label {
+  padding: 22px 18px 14px;
+}
+
+.compta-dropzone-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: rgba(255, 105, 0, 0.14);
+  border: 1px solid rgba(255, 105, 0, 0.3);
+  font-size: 22px;
+  line-height: 1;
+}
+
+.compta-dropzone-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.compta-dropzone-sub {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.compta-dropzone-filename {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.compta-dropzone-filesize {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.compta-dropzone-remove {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 71, 87, 0.3);
+  background: rgba(255, 71, 87, 0.08);
+  color: #ff8a95;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+
+.compta-dropzone-remove {
+  margin-bottom: 16px;
+}
+
+.compta-dropzone-remove:hover:not(:disabled) {
+  border-color: rgba(255, 71, 87, 0.55);
+  background: rgba(255, 71, 87, 0.16);
+  color: #ffb3ba;
+}
+
+.compta-import-actions {
+  margin-top: 0;
+}
+
+/* ── Import : aperçu, période, exemples, inconnus ────────────────────────── */
+
+.compta-period-band {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 12px 0;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 105, 0, 0.25);
+  background: linear-gradient(120deg, rgba(255, 105, 0, 0.1), rgba(255, 255, 255, 0.02));
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+.compta-period-icon {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.compta-period-label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--text-muted);
+}
+
+.compta-period-dates {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.compta-period-arrow {
+  color: #ff9a52;
+}
+
+.compta-period-hash {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.compta-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.compta-check input {
+  width: 16px;
+  height: 16px;
+  accent-color: #FF6900;
+  cursor: pointer;
+}
+
+.compta-import-section {
+  margin-top: 18px;
+}
+
+.compta-import-section h3 {
+  margin: 0 0 8px;
+}
+
+.compta-import-examples,
+.compta-inconnus-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.compta-exemple-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.025);
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+
+.compta-exemple-row:hover {
+  border-color: rgba(255, 105, 0, 0.3);
+  background: rgba(255, 105, 0, 0.05);
+}
+
+.compta-exemple-ligne {
+  flex-shrink: 0;
+  min-width: 38px;
+  text-align: center;
+  padding: 3px 7px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.compta-exemple-pdv {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.compta-exemple-pdvnum {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.compta-exemple-pdvnom {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.compta-exemple-date {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.compta-exemple-montants {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.compta-exemple-montant {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 64px;
+  text-align: right;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.compta-exemple-montant small {
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--text-muted);
+}
+
+.compta-exemple-montant strong {
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.compta-exemple-solde strong {
+  color: #ffb37a;
+}
+
+.compta-inconnu-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 71, 87, 0.18);
+  background: rgba(255, 71, 87, 0.04);
+}
+
+.compta-inconnu-num {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(255, 71, 87, 0.14);
+  border: 1px solid rgba(255, 71, 87, 0.35);
+  color: #ff8a95;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+}
+
+.compta-inconnu-meta {
+  flex: 1 1 200px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.compta-inconnu-amount {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 64px;
+  text-align: right;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.compta-inconnu-amount small {
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--text-muted);
+}
+
+.compta-inconnu-amount strong {
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+/* ── Import : historique ─────────────────────────────────────────────────── */
+
+.compta-last-imports {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.compta-last-imports-label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--text-muted);
+}
+
+.compta-last-imports-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.compta-last-import-chip {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 7px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.compta-last-import-chip strong {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.compta-import-history {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.compta-import-history-item {
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: linear-gradient(140deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.012));
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+
+.compta-import-history-item:hover {
+  border-color: rgba(255, 105, 0, 0.35);
+  background: linear-gradient(140deg, rgba(255, 105, 0, 0.06), rgba(255, 255, 255, 0.015));
+}
+
+.compta-import-history-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.compta-import-history-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.compta-import-history-fileicon {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.compta-import-history-filename {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.compta-import-history-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.compta-import-history-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.compta-count-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.compta-count-chip strong {
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+/* ── Transactions UV : bandeau + barre de filtres ────────────────────────── */
+
+.compta-last-tx {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 105, 0, 0.32);
+  background: linear-gradient(120deg, rgba(255, 105, 0, 0.14), rgba(255, 255, 255, 0.02));
+}
+
+.compta-last-tx-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: rgba(255, 105, 0, 0.16);
+  color: #ff9a52;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.compta-last-tx-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.compta-last-tx-label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--text-muted);
+}
+
+.compta-last-tx-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.compta-last-tx-date {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.compta-last-tx-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(255, 105, 0, 0.16);
+  border: 1px solid rgba(255, 105, 0, 0.4);
+  color: #ffb37a;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.compta-last-tx-nom {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.compta-last-tx-empty {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.compta-filter-bar {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.compta-filter-bar .compta-field {
+  flex: 0 1 160px;
+}
+
+.compta-filter-bar .compta-field-search {
+  flex: 1 1 260px;
+}
+
+.compta-filter-bar .compta-field-sens,
+.compta-filter-bar .compta-field-sm {
+  flex: 0 1 170px;
+}
+
+.compta-filter-bar .compta-field-date {
+  flex: 0 1 160px;
+}
+
+.compta-page .compta-btn-reset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 42px;
+  padding: 0 16px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.18s ease, background 0.18s ease, color 0.18s ease;
+}
+
+.compta-page .compta-btn-reset:hover:not(:disabled) {
+  border-color: rgba(255, 105, 0, 0.5);
+  background: rgba(255, 105, 0, 0.08);
+  color: #ffb37a;
+}
+
+.compta-page .compta-btn-reset:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ── Transactions UV : tableau + pagination ──────────────────────────────── */
+
+.compta-page .table-wrapper table.compta-table-tx {
+  min-width: 980px;
+}
+
+.compta-page .compta-table-tx thead th.compta-th-right {
+  text-align: right;
+}
+
+.compta-tx-pdvnum {
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.compta-tx-amount {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.compta-tx-amount strong {
+  font-weight: 700;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.compta-tx-montant {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.compta-tx-solde {
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.compta-badge-envoie {
+  background: rgba(255, 105, 0, 0.14);
+  color: #ff9a52;
+  border: 1px solid rgba(255, 105, 0, 0.35);
+}
+
+.compta-badge-retour {
+  background: rgba(64, 158, 255, 0.14);
+  color: #7cc0ff;
+  border: 1px solid rgba(64, 158, 255, 0.3);
+}
+
+.compta-pagination-modern {
+  gap: 10px;
+}
+
+.compta-pagination-updating {
+  color: #ffb37a;
+}
+
+.compta-pagination-count {
+  color: var(--text-secondary);
+}
+
+.compta-pagination-pages {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* ── Rentrées / Sorties : formulaire en carte + segments ─────────────────── */
+
+.compta-espece-form-card {
+  border-color: rgba(255, 105, 0, 0.18);
+}
+
+.compta-espece-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: start;
+  margin: 14px 0 4px;
+}
+
+.compta-espece-form-grid .compta-span-2 {
+  grid-column: span 2;
+}
+
+.compta-segmented {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.compta-segmented-type .compta-seg-btn {
+  flex: 1 1 180px;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 58px;
+  padding: 10px 16px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--text-secondary);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+}
+
+.compta-segmented-type .compta-seg-btn:hover {
+  border-color: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-primary);
+}
+
+.compta-segmented-type .compta-seg-btn.is-active {
+  color: #ffffff;
+  transform: translateY(-1px);
+}
+
+.compta-segmented-type .compta-seg-rentree.is-active {
+  border-color: rgba(0, 214, 143, 0.65);
+  background: linear-gradient(135deg, rgba(0, 214, 143, 0.24), rgba(0, 214, 143, 0.05));
+  box-shadow: 0 0 0 3px rgba(0, 214, 143, 0.12), 0 10px 26px rgba(0, 214, 143, 0.18);
+}
+
+.compta-segmented-type .compta-seg-sortie.is-active {
+  border-color: rgba(255, 71, 87, 0.65);
+  background: linear-gradient(135deg, rgba(255, 71, 87, 0.24), rgba(255, 71, 87, 0.05));
+  box-shadow: 0 0 0 3px rgba(255, 71, 87, 0.12), 0 10px 26px rgba(255, 71, 87, 0.18);
+}
+
+.compta-segmented .compta-seg-icon {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+  font-size: 16px;
+  line-height: 1;
+}
+
+.compta-segmented-type .compta-seg-label {
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.compta-segmented-type .compta-seg-sub {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.compta-segmented-type .compta-seg-btn.is-active .compta-seg-sub {
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.compta-segmented-mode {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.compta-segmented-mode .compta-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 46px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-secondary);
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.compta-segmented-mode .compta-seg-btn:hover {
+  border-color: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-primary);
+}
+
+.compta-segmented-mode .compta-seg-btn.is-active {
+  border-color: #FF6900;
+  background: linear-gradient(135deg, rgba(255, 105, 0, 0.22), rgba(255, 105, 0, 0.06));
+  color: #ffffff;
+  box-shadow: 0 0 0 3px rgba(255, 105, 0, 0.12), 0 8px 20px rgba(255, 105, 0, 0.18);
+}
+
+.compta-segmented-mode .compta-seg-btn.is-active .compta-seg-icon {
+  background: rgba(255, 105, 0, 0.2);
+}
+
+.compta-segmented-mode .compta-seg-label {
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.compta-amount-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.compta-page .compta-amount-wrap input.compta-input-amount {
+  height: 52px;
+  padding-right: 64px;
+  font-size: 19px;
+  font-weight: 800;
+  letter-spacing: -0.2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.compta-amount-suffix {
+  position: absolute;
+  right: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.compta-page input[type='number'].compta-input-amount::-webkit-outer-spin-button,
+.compta-page input[type='number'].compta-input-amount::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.compta-page input[type='number'].compta-input-amount {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+.compta-cond-field {
+  animation: compta-field-in 0.24s ease both;
+}
+
+@keyframes compta-field-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ── Rentrées / Sorties : sélection PDV ──────────────────────────────────── */
+
+.compta-pdv-selected {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 105, 0, 0.35);
+  background: linear-gradient(120deg, rgba(255, 105, 0, 0.12), rgba(255, 255, 255, 0.02));
+}
+
+.compta-pdv-selected-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.compta-pdv-num-badge,
+.compta-pdv-suggestion-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: 46px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 105, 0, 0.3);
+  background: rgba(255, 105, 0, 0.14);
+  color: #ffb37a;
+  font-size: 11.5px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.compta-pdv-selected-nom {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.compta-pdv-suggestions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 6px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(8, 8, 15, 0.5);
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.compta-pdv-suggestion {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.compta-pdv-suggestion:hover,
+.compta-pdv-suggestion:focus-visible {
+  border-color: rgba(255, 105, 0, 0.35);
+  background: rgba(255, 105, 0, 0.1);
+  outline: none;
+}
+
+.compta-pdv-suggestion-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.compta-pdv-suggestion-nom {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.compta-pdv-suggestion-meta {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.compta-pdv-suggestion-arrow {
+  flex-shrink: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+  transition: color 0.16s ease;
+}
+
+.compta-pdv-suggestion:hover .compta-pdv-suggestion-arrow {
+  color: #FF6900;
+}
+
+/* ── Rentrées / Sorties : aperçu type reçu ───────────────────────────────── */
+
+.compta-receipt {
+  position: relative;
+  margin-top: 14px;
+  padding: 20px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 105, 0, 0.28);
+  background: linear-gradient(150deg, rgba(255, 105, 0, 0.1), rgba(21, 21, 31, 0.92) 52%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 14px 34px rgba(0, 0, 0, 0.24);
+  overflow: hidden;
+}
+
+.compta-receipt::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: linear-gradient(90deg, #FF6900, #ffb37a, transparent);
+}
+
+.compta-receipt-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.compta-receipt-eyebrow {
+  display: block;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--text-muted);
+}
+
+.compta-page .compta-receipt-title {
+  margin: 4px 0 0;
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.compta-receipt-type {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.compta-receipt-type.is-rentree {
+  border: 1px solid rgba(0, 214, 143, 0.4);
+  background: rgba(0, 214, 143, 0.14);
+  color: #4fe0b4;
+}
+
+.compta-receipt-type.is-sortie {
+  border: 1px solid rgba(255, 71, 87, 0.4);
+  background: rgba(255, 71, 87, 0.14);
+  color: #ff8a95;
+}
+
+.compta-receipt-amount {
+  margin: 16px 0 6px;
+  padding: 12px 0;
+  border-top: 1px dashed rgba(255, 255, 255, 0.12);
+  border-bottom: 1px dashed rgba(255, 255, 255, 0.12);
+}
+
+.compta-receipt-amount .compta-montant-val {
+  font-size: 32px;
+  font-weight: 900;
+  letter-spacing: -0.5px;
+  line-height: 1.15;
+  color: #ffffff;
+}
+
+.compta-receipt-amount .compta-montant-devise {
+  font-size: 11px;
+  color: #ffb37a;
+  opacity: 1;
+}
+
+.compta-receipt-rows {
+  display: flex;
+  flex-direction: column;
+  margin: 8px 0 0;
+}
+
+.compta-receipt-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 9px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  font-size: 12.5px;
+}
+
+.compta-receipt-row:last-child {
+  border-bottom: none;
+}
+
+.compta-receipt-row dt {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-muted);
+}
+
+.compta-receipt-row dd {
+  margin: 0;
+  font-weight: 600;
+  color: var(--text-primary);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.compta-receipt-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+
+/* ── Rentrées / Sorties : bandeau totaux ─────────────────────────────────── */
+
+.compta-totaux {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 14px 0 16px;
+}
+
+.compta-total {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: linear-gradient(140deg, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0.015));
+}
+
+.compta-total-label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--text-muted);
+}
+
+.compta-total-value {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 24px;
+  font-weight: 900;
+  line-height: 1.15;
+  letter-spacing: -0.3px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.compta-total-value .compta-montant-val {
+  max-width: 100%;
+}
+
+.compta-total-rentree {
+  border-color: rgba(0, 214, 143, 0.32);
+  background: linear-gradient(140deg, rgba(0, 214, 143, 0.14), rgba(0, 214, 143, 0.02));
+}
+
+.compta-total-rentree .compta-total-value {
+  color: #4fe0b4;
+}
+
+.compta-total-sortie {
+  border-color: rgba(255, 71, 87, 0.32);
+  background: linear-gradient(140deg, rgba(255, 71, 87, 0.14), rgba(255, 71, 87, 0.02));
+}
+
+.compta-total-sortie .compta-total-value {
+  color: #ff8a95;
+}
+
+.compta-total-solde {
+  border-color: rgba(255, 105, 0, 0.32);
+  background: linear-gradient(140deg, rgba(255, 105, 0, 0.14), rgba(255, 105, 0, 0.02));
+}
+
+.compta-total-solde .compta-total-value {
+  color: #ffb37a;
+}
+
+/* ── Rentrées / Sorties : liste en cartes ────────────────────────────────── */
+
+.compta-op-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.compta-op-card {
+  position: relative;
+  padding: 14px 16px 14px 18px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: linear-gradient(140deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.012));
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+
+.compta-op-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3px;
+  border-radius: 14px 0 0 14px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.compta-op-card.is-rentree::before {
+  background: linear-gradient(180deg, #00d68f, rgba(0, 214, 143, 0.25));
+}
+
+.compta-op-card.is-sortie::before {
+  background: linear-gradient(180deg, #ff4757, rgba(255, 71, 87, 0.25));
+}
+
+.compta-op-card:hover {
+  border-color: rgba(255, 105, 0, 0.35);
+  background: linear-gradient(140deg, rgba(255, 105, 0, 0.06), rgba(255, 255, 255, 0.015));
+}
+
+.compta-op-card.is-cancelled {
+  opacity: 0.65;
+}
+
+.compta-op-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.compta-op-pdv {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.compta-op-pdvnum {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.compta-op-pdvnom {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.compta-op-amounts {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.compta-op-montant {
+  font-size: 16px;
+  font-weight: 900;
+  color: var(--text-primary);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.compta-op-devise {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  color: var(--text-muted);
+}
+
+.compta-op-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.compta-op-date {
+  white-space: nowrap;
+}
+
+.compta-op-extra {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.compta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.compta-chip-mode {
+  border-color: rgba(255, 105, 0, 0.25);
+  background: rgba(255, 105, 0, 0.08);
+  color: #ffb37a;
+}
+
+.compta-op-delai {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.compta-op-delai.is-modifiable {
+  border: 1px solid rgba(255, 105, 0, 0.28);
+  background: rgba(255, 105, 0, 0.1);
+  color: #ffb37a;
+}
+
+.compta-op-delai.is-locked {
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-muted);
+}
+
+.compta-op-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+/* ── Responsive spécifique ───────────────────────────────────────────────── */
+
+@media (max-width: 900px) {
+  .compta-filter-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .compta-filter-bar .compta-field {
+    flex: 1 1 auto;
+    width: 100%;
+  }
+
+  .compta-page .compta-btn-reset {
+    width: 100%;
+  }
+
+  .compta-totaux {
+    grid-template-columns: 1fr;
+  }
+
+  .compta-pagination-modern {
+    justify-content: flex-start;
+  }
+
+  .compta-receipt-actions .btn,
+  .compta-preview-actions .btn {
+    justify-content: center;
+  }
+}
+
+@media (max-width: 699px) {
+  .compta-espece-form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .compta-espece-form-grid .compta-span-2 {
+    grid-column: auto;
+  }
+
+  .compta-segmented-type .compta-seg-sub {
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 560px) {
+  .compta-dropzone-label {
+    padding: 22px 14px;
+  }
+
+  .compta-dropzone.has-file .compta-dropzone-label {
+    padding: 20px 14px 12px;
+  }
+
+  .compta-receipt {
+    padding: 16px;
+  }
+
+  .compta-receipt-amount .compta-montant-val {
+    font-size: 26px;
+  }
+
+  .compta-receipt-actions .btn {
+    flex: 1 1 100%;
+  }
+
+  .compta-total-value {
+    font-size: 20px;
+  }
+
+  .compta-op-amounts {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .compta-op-actions .btn {
+    flex: 1 1 calc(50% - 8px);
+    justify-content: center;
+  }
+
+  .compta-exemple-montants {
+    width: 100%;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .compta-period-hash {
+    margin-left: 0;
+  }
+
+  .compta-pagination-modern {
+    gap: 8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .compta-cond-field {
+    animation: none;
+  }
+}
