@@ -1369,6 +1369,17 @@ def derniere_transaction(
     if row is None:
         return None
     ligne, pdv_obj = row
+    importe_par = None
+    date_import = None
+    fichier = None
+    if ligne.import_id:
+        imp = db.query(ComptaImport).filter(ComptaImport.id == ligne.import_id).first()
+        if imp is not None:
+            date_import = _iso(imp.date_import)
+            fichier = imp.fichier_nom
+            u = db.query(User).filter(User.id == imp.created_by).first()
+            if u is not None:
+                importe_par = f"{u.prenom or ''} {u.nom or ''}".strip() or u.email
     return {
         "date_heure": _iso(ligne.date_heure),
         "numero_pdv": ligne.numero_pdv or pdv_obj.numero_pdv,
@@ -1376,6 +1387,9 @@ def derniere_transaction(
         "envoie": int(ligne.envoie or 0),
         "retour": int(ligne.retour or 0),
         "import_id": ligne.import_id,
+        "importe_par": importe_par,
+        "date_import": date_import,
+        "fichier": fichier,
     }
 
 

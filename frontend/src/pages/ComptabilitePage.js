@@ -1035,6 +1035,11 @@ function TransactionsTab() {
               {last.pdv_nom ? (
                 <span className="compta-last-tx-nom">{last.pdv_nom}</span>
               ) : null}
+              {last.importe_par ? (
+                <span className="compta-last-tx-nom" style={{ opacity: 0.75 }}>
+                  · importée par {last.importe_par}{last.date_import ? ` le ${fmtDate(last.date_import)}` : ''}
+                </span>
+              ) : null}
             </div>
           ) : (
             <span className="compta-last-tx-empty">
