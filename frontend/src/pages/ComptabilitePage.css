@@ -3498,3 +3498,386 @@
   white-space: nowrap;
 }
 .compta-btn-mouv:hover { filter: brightness(1.07); }
+
+/* ── Modale de détail d'une journée superviseur (onglet Validation) ──────── */
+
+.compta-journee-overlay { z-index: 1100; }
+.compta-decision-overlay { z-index: 1300; }
+
+.compta-journee-modal {
+  width: min(1080px, 96vw);
+  max-width: 1080px;
+  max-height: 92vh;
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  border-top: 4px solid #FF6900;
+}
+
+.compta-journee-modal-head {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 18px 22px 14px;
+  border-bottom: 1px solid var(--border);
+  background: linear-gradient(
+    140deg,
+    rgba(255, 105, 0, 0.10),
+    rgba(17, 17, 27, 0) 60%
+  );
+}
+
+.compta-journee-eyebrow {
+  display: inline-block;
+  margin-bottom: 4px;
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 1.1px;
+  text-transform: uppercase;
+  color: #FF6900;
+}
+
+.compta-journee-modal-head h2 { color: #fff; }
+
+.compta-modal-close {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  font-family: inherit;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.compta-modal-close:hover {
+  background: rgba(255, 105, 0, 0.14);
+  border-color: rgba(255, 105, 0, 0.55);
+  color: #fff;
+}
+
+.compta-journee-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 22px 8px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.compta-journee-modal-footer {
+  flex: 0 0 auto;
+  padding: 12px 22px;
+  border-top: 1px solid var(--border);
+  background: rgba(17, 17, 27, 0.96);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.compta-journee-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.compta-journee-summary > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.compta-journee-summary .label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-muted);
+}
+
+.compta-journee-summary .value {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--text-primary);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.compta-journee-stats { margin-bottom: 12px; }
+
+.compta-journee-section {
+  margin: 18px 0 0;
+  padding-top: 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.compta-journee-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.compta-journee-section-head h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.compta-journee-section-note {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.compta-journee-explain {
+  display: grid;
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.compta-journee-explain-types {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.compta-journee-explain-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.compta-journee-explain-line .value {
+  font-size: 13px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.compta-journee-explain-line.is-total {
+  margin-top: 2px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+  color: var(--text-primary);
+  font-weight: 800;
+}
+
+.compta-journee-explain-line .vert { color: #00d68f; }
+.compta-journee-explain-line .rouge { color: #ff4757; }
+.compta-journee-explain-line .orange { color: #FF6900; }
+
+.compta-journee-modal .table-wrapper { max-height: none; }
+.compta-journee-modal .table-wrapper table { min-width: 560px; }
+.compta-journee-mode-table table { min-width: 0 !important; }
+
+.compta-journee-mode-table tfoot td {
+  padding: 10px 14px;
+  font-size: 12.5px;
+  font-weight: 800;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 105, 0, 0.05);
+}
+
+.compta-journee-pdv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.compta-journee-pdv {
+  border: 1px solid rgba(255, 105, 0, 0.22);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.02);
+  overflow: hidden;
+}
+
+.compta-journee-pdv-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  background: rgba(255, 105, 0, 0.05);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.compta-journee-pdv-head .compta-pdv-cell .num { font-size: 13px; }
+.compta-journee-pdv-head .compta-pdv-cell .nom { font-size: 11.5px; }
+
+.compta-journee-pdv-subtotals {
+  display: flex;
+  align-items: flex-end;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.compta-journee-pdv-subtotals > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.compta-journee-pdv-subtotals .label {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.compta-journee-pdv-subtotals .value {
+  font-size: 12.5px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.compta-journee-pdv-subtotals .vert { color: #00d68f; }
+.compta-journee-pdv-subtotals .rouge { color: #ff4757; }
+.compta-journee-pdv-subtotals .orange { color: #FF6900; }
+
+.compta-journee-pdv-table {
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+}
+
+.compta-journee-pdv-table table { min-width: 540px; }
+.compta-journee-pdv-table thead th { background: rgba(23, 23, 34, 0.94); }
+
+.compta-journee-grandtotal {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 105, 0, 0.35);
+  background: rgba(255, 105, 0, 0.07);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.compta-journee-grandtotal > .label {
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  color: #FF9A52;
+}
+
+.compta-journee-grandtotal-values {
+  display: flex;
+  align-items: flex-end;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.compta-journee-grandtotal-values > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.compta-journee-grandtotal-values .label {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.compta-journee-grandtotal-values .value {
+  font-size: 13px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.compta-journee-grandtotal-values .vert { color: #00d68f; }
+.compta-journee-grandtotal-values .rouge { color: #ff4757; }
+.compta-journee-grandtotal-values .orange { color: #FF6900; }
+
+/* Carte superviseur clairement cliquable */
+.compta-journee-cta {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.08);
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #FF9A52;
+}
+
+.compta-journee-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: rgba(255, 105, 0, 0.16);
+  color: #FF6900;
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+
+.compta-journee-card:hover:not(:disabled) .compta-journee-chevron {
+  transform: translateX(3px);
+  background: rgba(255, 105, 0, 0.28);
+}
+
+@media (max-width: 900px) {
+  .compta-journee-explain {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .compta-journee-modal-body { padding: 14px 16px 8px; }
+  .compta-journee-modal-head { padding: 16px 16px 12px; }
+  .compta-journee-modal-footer { padding: 12px 16px; }
+}
+
+@media (max-width: 700px) {
+  .compta-journee-overlay { align-items: stretch; }
+
+  .compta-journee-modal {
+    width: 100vw;
+    max-width: none;
+    height: 100vh;
+    max-height: 100vh;
+    border-radius: 0;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+  }
+
+  .compta-journee-modal-body { padding: 12px 14px 6px; }
+  .compta-journee-modal-head { padding: 14px; }
+  .compta-journee-modal-footer { padding: 10px 14px; }
+  .compta-journee-pdv-head { padding: 10px 12px; }
+  .compta-journee-pdv-subtotals { gap: 12px; }
+  .compta-journee-summary { grid-template-columns: 1fr; }
+}
