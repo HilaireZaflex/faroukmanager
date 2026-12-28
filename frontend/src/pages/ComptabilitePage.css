@@ -3147,3 +3147,106 @@
     animation: none;
   }
 }
+
+/* ── Contraste renforcé : onglet Rentrées / Sorties (lisibilité) ── */
+.compta-page .compta-espece-form-card {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.38);
+  background: #171826;
+}
+.compta-page .compta-espece-form-card h2,
+.compta-page .compta-espece-form-card h3,
+.compta-page .compta-espece-form-card .compta-card-title {
+  color: #ffffff;
+  font-size: 17px;
+  font-weight: 900;
+}
+.compta-page .compta-espece-form-card .compta-field > label,
+.compta-page .compta-espece-form-card label,
+.compta-page .compta-espece-form-grid label {
+  color: #e8edf7 !important;
+  font-size: 11.5px !important;
+  font-weight: 800 !important;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  opacity: 1 !important;
+}
+.compta-page .compta-espece-form-card input,
+.compta-page .compta-espece-form-card select,
+.compta-page .compta-espece-form-card textarea {
+  background: rgba(255, 255, 255, 0.08) !important;
+  border: 1px solid rgba(255, 255, 255, 0.24) !important;
+  color: #ffffff !important;
+  font-size: 14.5px !important;
+  font-weight: 600;
+  min-height: 44px;
+}
+.compta-page .compta-espece-form-card input::placeholder,
+.compta-page .compta-espece-form-card textarea::placeholder {
+  color: rgba(255, 255, 255, 0.55) !important;
+}
+.compta-page .compta-espece-form-card input:focus,
+.compta-page .compta-espece-form-card select:focus {
+  border-color: #FF6900 !important;
+  box-shadow: 0 0 0 3px rgba(255, 105, 0, 0.25) !important;
+  background: rgba(255, 255, 255, 0.10) !important;
+}
+
+/* Boutons segmentés (Rentrée/Sortie, mode de paiement) */
+.compta-page .compta-segmented {
+  background: rgba(255, 255, 255, 0.07) !important;
+  border: 1px solid rgba(255, 255, 255, 0.18) !important;
+  padding: 4px;
+  gap: 6px;
+}
+.compta-page .compta-segmented .compta-seg-btn {
+  color: #e6ecf7 !important;
+  background: rgba(255, 255, 255, 0.05) !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  opacity: 1 !important;
+}
+.compta-page .compta-segmented .compta-seg-btn:hover {
+  border-color: rgba(255, 105, 0, 0.6) !important;
+  background: rgba(255, 105, 0, 0.10) !important;
+}
+.compta-page .compta-segmented .compta-seg-label {
+  font-size: 14.5px !important;
+  font-weight: 800 !important;
+  color: #ffffff !important;
+  opacity: 1 !important;
+}
+.compta-page .compta-segmented .compta-seg-sub {
+  font-size: 11px !important;
+  color: rgba(255, 255, 255, 0.78) !important;
+  opacity: 1 !important;
+}
+.compta-page .compta-segmented .compta-seg-btn.is-active .compta-seg-sub { color: rgba(255,255,255,0.92) !important; }
+.compta-page .compta-segmented-type .compta-seg-rentree.is-active {
+  background: linear-gradient(135deg, #16a34a, #22c55e) !important;
+  border-color: transparent !important;
+  box-shadow: 0 6px 18px rgba(34, 197, 94, 0.35);
+}
+.compta-page .compta-segmented-type .compta-seg-sortie.is-active {
+  background: linear-gradient(135deg, #dc2626, #ef4444) !important;
+  border-color: transparent !important;
+  box-shadow: 0 6px 18px rgba(239, 68, 68, 0.35);
+}
+.compta-page .compta-segmented-mode .compta-seg-btn.is-active {
+  background: linear-gradient(135deg, #FF6900, #ff8c3a) !important;
+  border-color: transparent !important;
+  color: #fff !important;
+  box-shadow: 0 6px 18px rgba(255, 105, 0, 0.35);
+}
+
+/* Cartes de la liste / bandeaux de totaux de l'onglet */
+.compta-page .compta-espece-card,
+.compta-page .compta-espece-item {
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  background: #171826 !important;
+}
+.compta-page .compta-muted,
+.compta-page .compta-hint,
+.compta-page .compta-field-note {
+  color: #aeb8cc !important;
+  opacity: 1 !important;
+}
