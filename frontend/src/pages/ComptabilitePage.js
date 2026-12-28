@@ -1225,6 +1225,7 @@ function TransactionsTab() {
 function SoldesTab() {
   const [search, setSearch] = useState('');
   const [selectedPdv, setSelectedPdv] = useState(null);
+  const [fichePdv, setFichePdv] = useState(null);
 
   const {
     data, isLoading, error, refetch,
@@ -1256,14 +1257,14 @@ function SoldesTab() {
       <Legende
         onglet="soldes"
         titre="Comprendre les soldes PDV"
-        texte="Position de chaque PDV : total des envois, total des retours et solde UV. Rouge = le PDV nous doit (créance), vert = nous lui devons (avoir), gris = équilibré. Les jours de créance indiquent depuis combien de temps le solde n'a pas bougé."
+        texte="Position de chaque PDV : total des envoies et retours UV, rentrées et sorties espèces, puis solde = (envoie + sorties) − (entrées + retour). Rouge = le PDV nous doit (créance), vert = nous lui devons (avoir), gris = équilibré. Les jours de créance indiquent depuis combien de temps la dernière activité n'a pas bougé."
       />
       <div className="compta-card">
         <div className="compta-head-row">
           <div>
-            <h2 style={{ margin: 0 }}>Soldes UV par PDV</h2>
+            <h2 style={{ margin: 0 }}>Soldes PDV</h2>
             <p className="compta-hint" style={{ margin: '4px 0 0' }}>
-              Triés par solde décroissant (créances d’abord). Rouge = créance, vert = avoir.
+              Triés par solde décroissant (créances d’abord). Solde = (envoie + sorties) − (entrées + retour).
             </p>
           </div>
           <input
@@ -1271,7 +1272,7 @@ function SoldesTab() {
             className="compta-search-input"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Rechercher (2 chiffres ou plus) : n°, PDV, zone…"
+            placeholder="Rechercher (2 chiffres ou plus) : n° PDV…"
           />
         </div>
 
@@ -1292,7 +1293,7 @@ function SoldesTab() {
           <ComptaState
             type="loading"
             title="Chargement des soldes…"
-            message="Calcul des soldes UV par PDV."
+            message="Calcul des soldes par PDV."
           />
         ) : filtered.length === 0 ? (
           <ComptaState
@@ -1312,54 +1313,67 @@ function SoldesTab() {
               {filtered.length} PDV affiché(s){term.length >= 2 ? ` sur ${items.length}` : ''}.
             </p>
             <div className="table-wrapper">
-              <table>
+              <table className="compta-table-soldes">
                 <thead>
                   <tr>
                     <th>PDV</th>
-                    <th>Zone</th>
-                    <th>Superviseur</th>
-                    <th>Total envoie</th>
-                    <th>Total retour</th>
-                    <th>Solde UV</th>
-                    <th>Couleur</th>
+                    <th className="compta-th-right">Total envoie</th>
+                    <th className="compta-th-right">Total retour</th>
+                    <th className="compta-th-right" title="Rentrées espèces">Entrées</th>
+                    <th className="compta-th-right" title="Sorties espèces">Sorties</th>
+                    <th className="compta-th-right">Solde</th>
+                    <th>Couleur/état</th>
                     <th>Ancienneté</th>
-                    <th></th>
+                    <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {filtered.map((it) => (
-                    <tr key={it.pdv_id}>
-                      <td>
-                        <div className="compta-pdv-cell">
-                          <span className="num">{it.numero_pdv}</span>
-                          <span className="nom">{it.pdv_nom}</span>
-                          {it.gestionnaire ? (
-                            <span className="nom">Gest. {it.gestionnaire}</span>
-                          ) : null}
-                        </div>
-                      </td>
-                      <td>{it.zone || '—'}</td>
-                      <td>{it.superviseur || '—'}</td>
-                      <td className="compta-montant" style={{ whiteSpace: 'nowrap' }}>{fmtMontant(it.total_envoie)}</td>
-                      <td className="compta-montant" style={{ whiteSpace: 'nowrap' }}>{fmtMontant(it.total_retour)}</td>
-                      <td className="compta-montant" style={{ whiteSpace: 'nowrap', fontWeight: 800 }}>{fmtMontant(it.solde_uv)}</td>
-                      <td><BadgeCouleur couleur={it.couleur} /></td>
-                      <td style={{ whiteSpace: 'nowrap' }}>
-                        {it.jours_creance === null || it.jours_creance === undefined
-                          ? '—'
-                          : `${it.jours_creance} j`}
-                      </td>
-                      <td>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          onClick={() => setSelectedPdv(it)}
-                        >
-                          Mouvements
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                  {filtered.map((it) => {
+                    const solde = it.solde !== undefined && it.solde !== null
+                      ? Number(it.solde)
+                      : Number(it.solde_uv || 0);
+                    const soldeClass = it.couleur === 'ROUGE'
+                      ? 'is-rouge'
+                      : it.couleur === 'VERT'
+                        ? 'is-vert'
+                        : 'is-gris';
+                    return (
+                      <tr key={it.pdv_id}>
+                        <td>
+                          <button
+                            type="button"
+                            className="compta-pdv-link"
+                            onClick={() => setFichePdv(it)}
+                            title={`Voir la fiche du PDV ${it.numero_pdv}`}
+                          >
+                            {it.numero_pdv}
+                          </button>
+                        </td>
+                        <td className="compta-montant"><Montant valeur={it.total_envoie} /></td>
+                        <td className="compta-montant"><Montant valeur={it.total_retour} /></td>
+                        <td className="compta-montant"><Montant valeur={it.total_entrees} /></td>
+                        <td className="compta-montant"><Montant valeur={it.total_sorties} /></td>
+                        <td className={`compta-montant compta-solde-cell ${soldeClass}`}>
+                          <Montant valeur={solde} />
+                        </td>
+                        <td><BadgeCouleur couleur={it.couleur} /></td>
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          {it.jours_creance === null || it.jours_creance === undefined
+                            ? '—'
+                            : `${it.jours_creance} j`}
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => setSelectedPdv(it)}
+                          >
+                            Mouvements
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1367,6 +1381,9 @@ function SoldesTab() {
         )}
       </div>
 
+      {fichePdv && (
+        <FichePdvModal pdv={fichePdv} onClose={() => setFichePdv(null)} />
+      )}
       {selectedPdv && (
         <MouvementsModal pdv={selectedPdv} onClose={() => setSelectedPdv(null)} />
       )}
@@ -1374,9 +1391,102 @@ function SoldesTab() {
   );
 }
 
-function MouvementsModal({ pdv, onClose }) {
+const mouvementMeta = (m) => {
+  if (m.categorie === 'ESPECES') {
+    if (m.type === 'RENTREE') {
+      return {
+        label: 'RENTRÉE',
+        icon: '🟢',
+        cls: 'is-rentree',
+        badge: 'compta-badge-vert',
+      };
+    }
+    return {
+      label: 'SORTIE',
+      icon: '🔴',
+      cls: 'is-sortie',
+      badge: 'compta-badge-rouge',
+    };
+  }
+  if (m.sens === 'RETOUR') {
+    return {
+      label: 'UV RETOUR',
+      icon: '🟪',
+      cls: 'is-uv-retour',
+      badge: 'compta-badge-uv-retour',
+    };
+  }
+  return {
+    label: 'UV ENVOIE',
+    icon: '🟦',
+    cls: 'is-uv-envoie',
+    badge: 'compta-badge-uv-envoie',
+  };
+};
+
+function MouvementCarte({ m, compact = false }) {
+  const meta = mouvementMeta(m);
+  const isEspece = m.categorie === 'ESPECES';
+  return (
+    <article className={`compta-op-card ${meta.cls}${compact ? ' compta-op-card-compact' : ''}`}>
+      <div className="compta-op-main">
+        <div className="compta-op-pdv">
+          <span className={`compta-badge ${meta.badge}`}>
+            <span aria-hidden="true">{meta.icon}</span> {meta.label}
+          </span>
+          <span className="compta-op-date">
+            {isEspece ? fmtDateJour(m.date) : fmtDate(m.date_heure || m.date)}
+          </span>
+        </div>
+        <div className="compta-op-amounts">
+          {isEspece ? (
+            <strong className="compta-op-montant">
+              <Montant valeur={m.montant} />
+            </strong>
+          ) : (
+            <>
+              <span className="compta-op-extra">Envoie <Montant valeur={m.envoie} /></span>
+              <span className="compta-op-extra">Retour <Montant valeur={m.retour} /></span>
+            </>
+          )}
+        </div>
+      </div>
+      {!compact && (
+        <div className="compta-op-meta">
+          {isEspece ? (
+            <>
+              <span className="compta-chip compta-chip-mode">
+                <span aria-hidden="true">{ESPECE_MODE_ICONS[m.mode] || '💳'}</span>
+                {ESPECE_MODE_LABELS[m.mode] || m.mode}
+              </span>
+              {m.mode === 'BANQUE' && m.nom_banque ? (
+                <span className="compta-op-extra">Banque : {m.nom_banque}</span>
+              ) : null}
+              {m.mode === 'CHEQUE' && m.num_cheque ? (
+                <span className="compta-op-extra">Chèque n° {m.num_cheque}</span>
+              ) : null}
+              <span className="compta-op-extra">N° reçu : {m.num_recu || '—'}</span>
+              <span className="compta-op-extra">👤 {m.auteur || m.auteur_nom || '—'}</span>
+            </>
+          ) : (
+            <>
+              <span className="compta-op-extra">
+                Solde UV : <Montant valeur={m.solde_uv} />
+              </span>
+              {m.import_id ? (
+                <span className="compta-op-extra">Import #{m.import_id}</span>
+              ) : null}
+            </>
+          )}
+        </div>
+      )}
+    </article>
+  );
+}
+
+function FichePdvModal({ pdv, onClose }) {
   const { data, isLoading, error } = useQuery(
-    ['compta-mouvements', pdv.pdv_id],
+    ['compta-mouvements', pdv.pdv_id, 'fiche'],
     async () => {
       const { data: res } = await api.get(`/compta/pdv/${pdv.pdv_id}/mouvements`);
       return res;
@@ -1384,7 +1494,164 @@ function MouvementsModal({ pdv, onClose }) {
     { refetchOnWindowFocus: false },
   );
 
+  const info = data || {};
+  const numero = info.numero || info.numero_pdv || pdv.numero_pdv;
+  const nom = info.nom || info.pdv_nom || pdv.pdv_nom;
+  const solde = info.solde !== undefined && info.solde !== null
+    ? Number(info.solde)
+    : (pdv.solde !== undefined && pdv.solde !== null
+      ? Number(pdv.solde)
+      : Number(pdv.solde_uv || 0));
+  const couleur = solde > 0 ? 'ROUGE' : solde < 0 ? 'VERT' : 'GRIS';
+  const tone = solde > 0 ? 'rouge' : solde < 0 ? 'vert' : '';
+  const items = info.items || [];
+  const champs = [
+    ['Numéro', numero],
+    ['Nom', nom],
+    ['Type', info.type || info.type_pdv || pdv.type],
+    ['Zone', info.zone || pdv.zone],
+    ['Sous-zone', info.sous_zone || pdv.sous_zone],
+    ['Quartier', info.quartier || pdv.quartier],
+    ['Superviseur', info.superviseur || pdv.superviseur],
+    ['Gestionnaire', info.gestionnaire || pdv.gestionnaire],
+    ['Gérant', info.nom_gerant],
+    ['Téléphone', info.telephone],
+    ['Statut', info.statut],
+  ];
+
+  return (
+    <div className="compta-modal-overlay" onClick={onClose}>
+      <div
+        className="compta-modal compta-fiche-modal"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="compta-modal-head">
+          <div>
+            <span className="compta-fiche-eyebrow">Fiche PDV</span>
+            <h2>PDV {numero} — {nom || '—'}</h2>
+            <p>Informations du point de vente et position comptable</p>
+          </div>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
+            ✕ Fermer
+          </button>
+        </div>
+
+        {error && (
+          <ComptaState
+            type="error"
+            title="Impossible de charger la fiche PDV"
+            message={apiError(error)}
+          />
+        )}
+
+        {isLoading ? (
+          <ComptaState
+            type="loading"
+            title="Chargement de la fiche…"
+            message="Récupération des informations et mouvements du PDV."
+          />
+        ) : (
+          <>
+            <section className="compta-fiche-section">
+              <h3 className="compta-fiche-section-title">Informations du PDV</h3>
+              <div className="compta-fiche-info-grid">
+                {champs.map(([label, value]) => (
+                  <div key={label} className="compta-fiche-info-item">
+                    <span className="compta-fiche-info-label">{label}</span>
+                    <span className="compta-fiche-info-value">{value || '—'}</span>
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            <section className="compta-fiche-section">
+              <h3 className="compta-fiche-section-title">Détails comptables</h3>
+              <div className="compta-grid">
+                <Stat label="Total envoie" value={<Montant valeur={info.total_envoie} />} icon="📤" />
+                <Stat label="Total retour" value={<Montant valeur={info.total_retour} />} icon="📥" />
+                <Stat label="Entrées" value={<Montant valeur={info.total_entrees} />} icon="🟢" />
+                <Stat label="Sorties" value={<Montant valeur={info.total_sorties} />} icon="🔴" />
+                <Stat label="Solde" value={<Montant valeur={solde} />} tone={tone} />
+              </div>
+              <div className="compta-fiche-meta">
+                <span className="compta-chip">
+                  Lignes UV : {fmtMontant(info.nb_lignes_uv ?? pdv.nb_lignes)}
+                </span>
+                <span className="compta-chip">
+                  Opérations espèces : {fmtMontant(info.nb_operations_especes ?? pdv.nb_operations_especes)}
+                </span>
+                <span className="compta-chip">
+                  Dernière activité : {fmtDate(
+                    info.derniere_activite
+                    || info.derniere_date_heure
+                    || pdv.derniere_activite
+                    || pdv.derniere_date_heure,
+                  )}
+                </span>
+                <BadgeCouleur couleur={couleur} />
+              </div>
+            </section>
+
+            <section className="compta-fiche-section">
+              <h3 className="compta-fiche-section-title">
+                Derniers mouvements
+                {items.length > 0 ? ` (${Math.min(items.length, 8)} sur ${items.length})` : ''}
+              </h3>
+              {items.length === 0 ? (
+                <ComptaState
+                  type="empty"
+                  icon="📋"
+                  title="Aucun mouvement"
+                  message="Ce PDV n’a aucune ligne UV ni opération espèces validée."
+                />
+              ) : (
+                <div className="compta-op-list compta-op-list-compact">
+                  {items.slice(0, 8).map((m) => (
+                    <MouvementCarte
+                      key={`${m.categorie}-${m.id}`}
+                      m={m}
+                      compact
+                    />
+                  ))}
+                </div>
+              )}
+            </section>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function MouvementsModal({ pdv, onClose }) {
+  const [depuis, setDepuis] = useState('');
+  const [jusquA, setJusquA] = useState('');
+
+  const {
+    data, isLoading, error, isFetching,
+  } = useQuery(
+    ['compta-mouvements', pdv.pdv_id, depuis, jusquA],
+    async () => {
+      const params = {};
+      if (depuis) params.depuis = depuis;
+      if (jusquA) params.jusqu_a = jusquA;
+      const { data: res } = await api.get(`/compta/pdv/${pdv.pdv_id}/mouvements`, { params });
+      return res;
+    },
+    { keepPreviousData: true, refetchOnWindowFocus: false },
+  );
+
   const items = data?.items || [];
+  const solde = data?.solde !== undefined && data?.solde !== null
+    ? Number(data.solde)
+    : Number(data?.solde_uv || 0);
+  const tone = solde > 0 ? 'rouge' : solde < 0 ? 'vert' : '';
+  const hasFilter = Boolean(depuis || jusquA);
+
+  const reinitialiser = () => {
+    setDepuis('');
+    setJusquA('');
+  };
 
   return (
     <div className="compta-modal-overlay" onClick={onClose}>
@@ -1396,6 +1663,37 @@ function MouvementsModal({ pdv, onClose }) {
           </div>
           <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
             ✕ Fermer
+          </button>
+        </div>
+
+        <div className="compta-filter-bar">
+          <div className="compta-field compta-field-date">
+            <label htmlFor="compta-mv-depuis">Depuis</label>
+            <input
+              id="compta-mv-depuis"
+              type="date"
+              className="compta-input compta-input-date"
+              value={depuis}
+              onChange={(e) => setDepuis(e.target.value)}
+            />
+          </div>
+          <div className="compta-field compta-field-date">
+            <label htmlFor="compta-mv-jusqua">Jusqu’à</label>
+            <input
+              id="compta-mv-jusqua"
+              type="date"
+              className="compta-input compta-input-date"
+              value={jusquA}
+              onChange={(e) => setJusquA(e.target.value)}
+            />
+          </div>
+          <button
+            type="button"
+            className="compta-btn-reset"
+            onClick={reinitialiser}
+            disabled={!hasFilter}
+          >
+            ↺ Réinitialiser
           </button>
         </div>
 
@@ -1411,54 +1709,38 @@ function MouvementsModal({ pdv, onClose }) {
           <ComptaState
             type="loading"
             title="Chargement des mouvements…"
-            message="Récupération des lignes UV du PDV."
+            message="Récupération des lignes UV et des opérations espèces."
           />
         ) : (
           <>
             <div className="compta-grid">
               <Stat label="Total envoie" value={<Montant valeur={data?.total_envoie} />} />
               <Stat label="Total retour" value={<Montant valeur={data?.total_retour} />} />
-              <Stat
-                label="Solde UV"
-                value={<Montant valeur={data?.solde_uv} />}
-                tone={(data?.solde_uv || 0) > 0 ? 'rouge' : (data?.solde_uv || 0) < 0 ? 'vert' : ''}
-              />
-              <Stat label="Lignes" value={fmtMontant(data?.count)} />
+              <Stat label="Entrées" value={<Montant valeur={data?.total_entrees} />} />
+              <Stat label="Sorties" value={<Montant valeur={data?.total_sorties} />} />
+              <Stat label="Solde" value={<Montant valeur={solde} />} tone={tone} />
             </div>
+
+            <p className="compta-hint">
+              {fmtMontant(data?.count)} mouvement(s)
+              {hasFilter ? ' sur la période filtrée' : ''}
+              {isFetching && !isLoading ? ' · mise à jour…' : ''}.
+            </p>
 
             {items.length === 0 ? (
               <ComptaState
                 type="empty"
                 icon="📋"
-                title="Aucun mouvement UV"
-                message="Ce PDV n’a aucune ligne UV enregistrée."
+                title="Aucun mouvement"
+                message={hasFilter
+                  ? 'Aucun mouvement ne correspond à ces dates.'
+                  : 'Ce PDV n’a aucune ligne UV ni opération espèces validée.'}
               />
             ) : (
-              <div className="table-wrapper">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Date et heure</th>
-                      <th>N°</th>
-                      <th>Envoie</th>
-                      <th>Retour</th>
-                      <th>Solde UV</th>
-                      <th>Import</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {items.map((l) => (
-                      <tr key={l.id}>
-                        <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(l.date_heure)}</td>
-                        <td>{l.numero_pdv}</td>
-                        <td className="compta-montant" style={{ whiteSpace: 'nowrap' }}>{fmtMontant(l.envoie)}</td>
-                        <td className="compta-montant" style={{ whiteSpace: 'nowrap' }}>{fmtMontant(l.retour)}</td>
-                        <td className="compta-montant" style={{ whiteSpace: 'nowrap' }}>{fmtMontant(l.solde_uv)}</td>
-                        <td>#{l.import_id}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              <div className="compta-op-list">
+                {items.map((m) => (
+                  <MouvementCarte key={`${m.categorie}-${m.id}`} m={m} />
+                ))}
               </div>
             )}
             {data?.count > items.length && (

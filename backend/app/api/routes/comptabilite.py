@@ -1415,6 +1415,24 @@ def soldes(
         .subquery()
     )
 
+    # Opérations espèces VALIDE regroupées par PDV (une seule requête groupée).
+    especes_agg = (
+        db.query(
+            ComptaEspece.pdv_id.label("pdv_id"),
+            func.coalesce(func.sum(case(
+                (ComptaEspece.type == "RENTREE", ComptaEspece.montant), else_=0,
+            )), 0).label("total_entrees"),
+            func.coalesce(func.sum(case(
+                (ComptaEspece.type == "SORTIE", ComptaEspece.montant), else_=0,
+            )), 0).label("total_sorties"),
+            func.count(ComptaEspece.id).label("nb_operations_especes"),
+            func.max(ComptaEspece.date).label("derniere_date_espece"),
+        )
+        .filter(ComptaEspece.statut == "VALIDE")
+        .group_by(ComptaEspece.pdv_id)
+        .subquery()
+    )
+
     query = (
         db.query(
             PDV,
@@ -1422,8 +1440,13 @@ def soldes(
             agg.c.total_retour,
             agg.c.nb_lignes,
             agg.c.derniere_date_heure,
+            especes_agg.c.total_entrees,
+            especes_agg.c.total_sorties,
+            especes_agg.c.nb_operations_especes,
+            especes_agg.c.derniere_date_espece,
         )
         .outerjoin(agg, agg.c.pdv_id == PDV.id)
+        .outerjoin(especes_agg, especes_agg.c.pdv_id == PDV.id)
     )
     query = _apply_pdv_scope(query, current_user, role)
     rows = query.all()
@@ -1435,17 +1458,39 @@ def soldes(
         total_envoie = int(row[1] or 0)
         total_retour = int(row[2] or 0)
         nb_lignes = int(row[3] or 0)
-        derniere = _naive(row[4]) if row[4] is not None else None
+        derniere_uv = _naive(row[4]) if row[4] is not None else None
+        total_entrees = int(row[5] or 0)
+        total_sorties = int(row[6] or 0)
+        nb_operations_especes = int(row[7] or 0)
+        derniere_espece_raw = row[8] if row[8] is not None else None
+        derniere_espece = None
+        if derniere_espece_raw is not None:
+            if isinstance(derniere_espece_raw, datetime):
+                derniere_espece = _naive(derniere_espece_raw)
+            elif isinstance(derniere_espece_raw, date):
+                derniere_espece = datetime(
+                    derniere_espece_raw.year,
+                    derniere_espece_raw.month,
+                    derniere_espece_raw.day,
+                )
+            else:
+                derniere_espece = _parse_datetime(derniere_espece_raw)
+
+        # Dernière activité comptable : dernière ligne UV ou dernière opération espèces.
+        candidates = [d for d in (derniere_uv, derniere_espece) if d is not None]
+        derniere_activite = max(candidates) if candidates else None
+
         solde_uv = total_envoie - total_retour
-        if solde_uv > 0:
+        solde = total_envoie + total_sorties - total_entrees - total_retour
+        if solde > 0:
             couleur = "ROUGE"
-        elif solde_uv < 0:
+        elif solde < 0:
             couleur = "VERT"
         else:
             couleur = "GRIS"
         jours_creance = None
-        if solde_uv > 0 and derniere is not None:
-            jours_creance = max(0, (now - derniere).days)
+        if solde > 0 and derniere_activite is not None:
+            jours_creance = max(0, (now - derniere_activite).days)
         items.append({
             "pdv_id": pdv_obj.id,
             "numero_pdv": pdv_obj.numero_pdv,
@@ -1456,20 +1501,29 @@ def soldes(
             "gestionnaire": pdv_obj.gestionnaire,
             "total_envoie": total_envoie,
             "total_retour": total_retour,
+            "total_entrees": total_entrees,
+            "total_sorties": total_sorties,
+            "solde": solde,
             "solde_uv": solde_uv,
             "nb_lignes": nb_lignes,
-            "derniere_date_heure": _iso(derniere) if derniere is not None else None,
+            "nb_operations_especes": nb_operations_especes,
+            "derniere_date_heure": _iso(derniere_uv) if derniere_uv is not None else None,
+            "derniere_activite": (
+                _iso(derniere_activite) if derniere_activite is not None else None
+            ),
             "couleur": couleur,
             "jours_creance": jours_creance,
         })
 
-    items.sort(key=lambda it: (-it["solde_uv"], it["numero_pdv"] or ""))
+    items.sort(key=lambda it: (-it["solde"], it["numero_pdv"] or ""))
     return {"count": len(items), "items": items}
 
 
 @router.get("/pdv/{pdv_id}/mouvements")
 def mouvements_pdv(
     pdv_id: int,
+    depuis: Optional[str] = Query(None),
+    jusqu_a: Optional[str] = Query(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -1480,42 +1534,180 @@ def mouvements_pdv(
     if not _pdv_in_scope(pdv_obj, current_user, role):
         raise HTTPException(status_code=403, detail="PDV hors de votre périmètre")
 
-    base = db.query(ComptaLigneUV).filter(ComptaLigneUV.pdv_id == pdv_obj.id)
-    count = base.count()
-    totals = (
-        db.query(
-            func.coalesce(func.sum(ComptaLigneUV.envoie), 0),
-            func.coalesce(func.sum(ComptaLigneUV.retour), 0),
-            func.max(ComptaLigneUV.date_heure),
-        )
-        .filter(ComptaLigneUV.pdv_id == pdv_obj.id)
-        .first()
-    )
-    total_envoie = int(totals[0] or 0) if totals else 0
-    total_retour = int(totals[1] or 0) if totals else 0
-    derniere = _naive(totals[2]) if totals and totals[2] is not None else None
+    dt_from = _parse_query_date(depuis, end=False)
+    dt_to = _parse_query_date(jusqu_a, end=True)
+    date_from = dt_from.date() if dt_from is not None else None
+    date_to = dt_to.date() if dt_to is not None else None
 
-    lignes = (
-        base.order_by(ComptaLigneUV.date_heure.desc(), ComptaLigneUV.id.desc())
+    uv_base = db.query(ComptaLigneUV).filter(ComptaLigneUV.pdv_id == pdv_obj.id)
+    if dt_from is not None:
+        uv_base = uv_base.filter(ComptaLigneUV.date_heure >= dt_from)
+    if dt_to is not None:
+        uv_base = uv_base.filter(ComptaLigneUV.date_heure <= dt_to)
+
+    espece_base = db.query(ComptaEspece).filter(
+        ComptaEspece.pdv_id == pdv_obj.id,
+        ComptaEspece.statut == "VALIDE",
+    )
+    if date_from is not None:
+        espece_base = espece_base.filter(ComptaEspece.date >= date_from)
+    if date_to is not None:
+        espece_base = espece_base.filter(ComptaEspece.date <= date_to)
+
+    nb_lignes_uv = uv_base.count()
+    nb_operations_especes = espece_base.count()
+
+    totals_uv = uv_base.with_entities(
+        func.coalesce(func.sum(ComptaLigneUV.envoie), 0),
+        func.coalesce(func.sum(ComptaLigneUV.retour), 0),
+        func.max(ComptaLigneUV.date_heure),
+    ).first()
+    total_envoie = int(totals_uv[0] or 0) if totals_uv else 0
+    total_retour = int(totals_uv[1] or 0) if totals_uv else 0
+    derniere_uv = (
+        _naive(totals_uv[2])
+        if totals_uv and totals_uv[2] is not None else None
+    )
+
+    totals_espece = espece_base.with_entities(
+        func.coalesce(func.sum(case(
+            (ComptaEspece.type == "RENTREE", ComptaEspece.montant), else_=0,
+        )), 0),
+        func.coalesce(func.sum(case(
+            (ComptaEspece.type == "SORTIE", ComptaEspece.montant), else_=0,
+        )), 0),
+        func.max(ComptaEspece.date),
+    ).first()
+    total_entrees = int(totals_espece[0] or 0) if totals_espece else 0
+    total_sorties = int(totals_espece[1] or 0) if totals_espece else 0
+    derniere_espece = None
+    if totals_espece and totals_espece[2] is not None:
+        raw_espece = totals_espece[2]
+        if isinstance(raw_espece, datetime):
+            derniere_espece = _naive(raw_espece)
+        elif isinstance(raw_espece, date):
+            derniere_espece = datetime(
+                raw_espece.year, raw_espece.month, raw_espece.day,
+            )
+        else:
+            derniere_espece = _parse_datetime(raw_espece)
+
+    solde_uv = total_envoie - total_retour
+    solde = total_envoie + total_sorties - total_entrees - total_retour
+    candidats = [d for d in (derniere_uv, derniere_espece) if d is not None]
+    derniere_activite = max(candidats) if candidats else None
+
+    lignes_uv = (
+        uv_base.order_by(ComptaLigneUV.date_heure.desc(), ComptaLigneUV.id.desc())
         .limit(500)
         .all()
     )
-    items = [_item_ligne(ligne, pdv_obj) for ligne in lignes]
+    especes_rows = (
+        db.query(ComptaEspece, User)
+        .outerjoin(User, User.id == ComptaEspece.auteur_id)
+        .filter(
+            ComptaEspece.pdv_id == pdv_obj.id,
+            ComptaEspece.statut == "VALIDE",
+        )
+    )
+    if date_from is not None:
+        especes_rows = especes_rows.filter(ComptaEspece.date >= date_from)
+    if date_to is not None:
+        especes_rows = especes_rows.filter(ComptaEspece.date <= date_to)
+    especes_rows = (
+        especes_rows
+        .order_by(
+            ComptaEspece.date.desc(),
+            ComptaEspece.created_at.desc(),
+            ComptaEspece.id.desc(),
+        )
+        .limit(500)
+        .all()
+    )
+
+    items = []
+    for ligne in lignes_uv:
+        envoie = int(ligne.envoie or 0)
+        retour = int(ligne.retour or 0)
+        solde_ligne = ligne.solde_uv
+        if solde_ligne is None:
+            solde_ligne = envoie - retour
+        if envoie > 0 and retour == 0:
+            sens = "ENVOIE"
+        elif retour > 0 and envoie == 0:
+            sens = "RETOUR"
+        elif envoie >= retour:
+            sens = "ENVOIE"
+        else:
+            sens = "RETOUR"
+        item = _item_ligne(ligne, pdv_obj)
+        item.update({
+            "type": "UV",
+            "categorie": "UV",
+            "sens": sens,
+            "date": item["date_heure"],
+        })
+        items.append(item)
+
+    for espece, auteur in especes_rows:
+        auteur_nom = _display_user(auteur)
+        items.append({
+            "id": espece.id,
+            "type": espece.type,
+            "categorie": "ESPECES",
+            "sens": espece.type,
+            "date": _iso(espece.date),
+            "date_heure": _iso(espece.date),
+            "montant": int(espece.montant or 0),
+            "mode": espece.mode,
+            "nom_banque": espece.nom_banque,
+            "num_cheque": espece.num_cheque,
+            "num_recu": espece.num_recu,
+            "auteur": auteur_nom,
+            "auteur_nom": auteur_nom,
+            "auteur_id": espece.auteur_id,
+            "statut": espece.statut,
+            "created_at": _iso(espece.created_at),
+        })
+
+    def _tri_mouvement(mouvement):
+        raw = mouvement.get("date_heure") or mouvement.get("date")
+        dt = _parse_datetime(raw) if raw else None
+        return dt or datetime.min
+
+    items.sort(key=_tri_mouvement, reverse=True)
+    items = items[:500]
 
     return {
         "pdv_id": pdv_obj.id,
         "numero_pdv": pdv_obj.numero_pdv,
+        "numero": pdv_obj.numero_pdv,
         "pdv_nom": pdv_obj.nom,
+        "nom": pdv_obj.nom,
+        "type": pdv_obj.type_pdv.value if pdv_obj.type_pdv else None,
+        "type_pdv": pdv_obj.type_pdv.value if pdv_obj.type_pdv else None,
         "zone": pdv_obj.zone,
+        "sous_zone": pdv_obj.sous_zone,
         "quartier": pdv_obj.quartier,
         "superviseur": pdv_obj.superviseur,
         "gestionnaire": pdv_obj.gestionnaire,
-        "count": count,
+        "nom_gerant": pdv_obj.nom_gerant,
+        "telephone": pdv_obj.telephone,
+        "statut": pdv_obj.statut.value if pdv_obj.statut else None,
+        "count": nb_lignes_uv + nb_operations_especes,
+        "nb_lignes_uv": nb_lignes_uv,
+        "nb_operations_especes": nb_operations_especes,
         "items": items,
         "total_envoie": total_envoie,
         "total_retour": total_retour,
-        "solde_uv": total_envoie - total_retour,
-        "derniere_date_heure": _iso(derniere) if derniere is not None else None,
+        "total_entrees": total_entrees,
+        "total_sorties": total_sorties,
+        "solde": solde,
+        "solde_uv": solde_uv,
+        "derniere_date_heure": _iso(derniere_uv) if derniere_uv is not None else None,
+        "derniere_activite": (
+            _iso(derniere_activite) if derniere_activite is not None else None
+        ),
     }
 
 

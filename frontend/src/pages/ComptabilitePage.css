@@ -3250,3 +3250,172 @@
   color: #aeb8cc !important;
   opacity: 1 !important;
 }
+
+/* =============================================================================
+   Soldes PDV — tableau, fiche PDV et timeline des mouvements
+   ============================================================================= */
+
+.compta-page .table-wrapper table.compta-table-soldes {
+  min-width: 960px;
+}
+
+.compta-page .compta-table-soldes thead th.compta-th-right {
+  text-align: right;
+}
+
+.compta-pdv-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: #ff8c3a;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.1px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.18s ease;
+}
+
+.compta-pdv-link:hover {
+  color: #ffb37a;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.compta-pdv-link:focus-visible {
+  outline: 2px solid rgba(255, 105, 0, 0.6);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+.compta-solde-cell .compta-montant-nombre {
+  font-weight: 900;
+}
+
+.compta-solde-cell.is-rouge .compta-montant-nombre { color: #ff6b7a; }
+.compta-solde-cell.is-vert .compta-montant-nombre { color: #4fe0b4; }
+.compta-solde-cell.is-gris .compta-montant-nombre { color: var(--text-secondary); }
+
+/* Badges de la timeline */
+.compta-badge-uv-envoie {
+  background: rgba(64, 158, 255, 0.15);
+  color: #7cc0ff;
+  border: 1px solid rgba(64, 158, 255, 0.35);
+}
+
+.compta-badge-uv-retour {
+  background: rgba(168, 85, 247, 0.16);
+  color: #c58bff;
+  border: 1px solid rgba(168, 85, 247, 0.38);
+}
+
+.compta-op-card.is-uv-envoie::before {
+  background: linear-gradient(180deg, #409eff, rgba(64, 158, 255, 0.25));
+}
+
+.compta-op-card.is-uv-retour::before {
+  background: linear-gradient(180deg, #a855f7, rgba(168, 85, 247, 0.25));
+}
+
+/* Fiche PDV */
+.compta-fiche-eyebrow {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.8px;
+  color: #ff9a52;
+}
+
+.compta-fiche-section {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.compta-fiche-section-title {
+  margin: 0 0 12px;
+  font-size: 12px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: #ffb37a;
+}
+
+.compta-fiche-info-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px;
+}
+
+.compta-fiche-info-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: linear-gradient(140deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.012));
+}
+
+.compta-fiche-info-label {
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--text-muted);
+}
+
+.compta-fiche-info-value {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.compta-fiche-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.compta-op-list-compact {
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.compta-op-card-compact {
+  padding: 10px 12px 10px 14px;
+}
+
+/* Modale plein écran sous 700 px */
+@media (max-width: 700px) {
+  .compta-modal-overlay {
+    padding: 0;
+    align-items: stretch;
+  }
+
+  .compta-modal {
+    width: 100%;
+    max-width: none;
+    height: 100%;
+    max-height: 100vh;
+    border-radius: 0;
+    padding: 16px;
+  }
+
+  .compta-fiche-info-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .compta-filter-bar .compta-field {
+    flex: 1 1 100%;
+  }
+}
