@@ -240,6 +240,7 @@ function BadgeCouleur({ couleur }) {
 
 export default function ComptabilitePage() {
   const [activeTab, setActiveTab] = useState('dashboard');
+  const [importOuvert, setImportOuvert] = useState(false);
   const { user } = useAuthStore();
   const queryClient = useQueryClient();
   const [refreshing, setRefreshing] = useState(false);
@@ -250,7 +251,6 @@ export default function ComptabilitePage() {
 
   const tabs = [
     { id: 'dashboard', label: 'Tableau de bord', icon: '📊' },
-    { id: 'import', label: 'Import', icon: '📥' },
     { id: 'transactions', label: 'Transactions UV', icon: '📋' },
     { id: 'soldes', label: 'Soldes PDV', icon: '💰' },
     { id: 'especes', label: 'Rentrées / Sorties', icon: '💵' },
@@ -283,15 +283,24 @@ export default function ComptabilitePage() {
           <h1>Comptabilité</h1>
           <p>Relevés UV des PDV — import Excel, transactions, soldes, opérations espèces et numéros à rattacher</p>
         </div>
-        <button
-          type="button"
-          className="btn btn-ghost compta-refresh-btn"
-          onClick={actualiser}
-          disabled={refreshing}
-        >
-          <span aria-hidden="true">🔄</span>
-          {refreshing ? 'Actualisation…' : 'Actualiser'}
-        </button>
+        <div className="compta-header-actions">
+          <button
+            type="button"
+            className="btn compta-import-btn"
+            onClick={() => setImportOuvert(true)}
+          >
+            <span aria-hidden="true">📥</span> Importer un relevé
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost compta-refresh-btn"
+            onClick={actualiser}
+            disabled={refreshing}
+          >
+            <span aria-hidden="true">🔄</span>
+            {refreshing ? 'Actualisation…' : 'Actualiser'}
+          </button>
+        </div>
       </div>
 
       <div className="compta-tabs" role="tablist" aria-label="Sections de la comptabilité">
@@ -311,7 +320,6 @@ export default function ComptabilitePage() {
       </div>
 
       {activeTab === 'dashboard' && <DashboardTab />}
-      {activeTab === 'import' && <ImportTab />}
       {activeTab === 'transactions' && <TransactionsTab />}
       {activeTab === 'soldes' && <SoldesTab />}
       {activeTab === 'especes' && <EspecesTab />}
@@ -319,6 +327,24 @@ export default function ComptabilitePage() {
       {activeTab === 'validation' && canValidate && <ValidationTab />}
       {activeTab === 'rapports' && <RapportsTab />}
       {activeTab === 'audit' && canAudit && <AuditTab />}
+
+      {importOuvert && (
+        <div className="compta-modal-overlay" onClick={() => setImportOuvert(false)}>
+          <div className="compta-modal compta-import-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Importer un relevé">
+            <div className="compta-modal-head">
+              <div>
+                <span className="compta-import-eyebrow">📥 Import</span>
+                <h2>Importer un relevé UV</h2>
+                <p>Choisissez le gestionnaire, déposez le fichier Excel, vérifiez l’aperçu puis confirmez.</p>
+              </div>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setImportOuvert(false)}>✕ Fermer</button>
+            </div>
+            <div className="compta-import-modal-body" onClick={(e) => e.stopPropagation()}>
+              <ImportTab />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1366,10 +1392,10 @@ function SoldesTab() {
                         <td>
                           <button
                             type="button"
-                            className="btn btn-ghost btn-sm"
+                            className="btn btn-sm compta-btn-mouv"
                             onClick={(e) => { e.stopPropagation(); setSelectedPdv(it); }}
                           >
-                            Mouvements
+                            ↔ Mouvements
                           </button>
                         </td>
                       </tr>

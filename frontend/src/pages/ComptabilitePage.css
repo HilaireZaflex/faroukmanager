@@ -3457,3 +3457,44 @@
   color: #b9cdf0; font-size: 12.5px; line-height: 1.55;
 }
 .compta-fiche-hint b { color: #eaf2ff; }
+
+/* Bouton Importer dans l'en-tête + popup non plein écran */
+.compta-header-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.compta-import-btn {
+  background: linear-gradient(135deg, #FF6900, #ff8c3a) !important;
+  color: #fff !important;
+  border: 0 !important;
+  font-weight: 800;
+  padding: 10px 16px;
+  border-radius: 10px;
+  box-shadow: 0 6px 18px rgba(255, 105, 0, 0.35);
+}
+.compta-import-btn:hover { filter: brightness(1.06); }
+.compta-import-eyebrow {
+  display: inline-block; margin-bottom: 4px;
+  font-size: 10.5px; font-weight: 900; letter-spacing: 1.2px; text-transform: uppercase; color: #FF6900;
+}
+.compta-import-modal {
+  width: min(920px, 94vw) !important;
+  max-width: 920px !important;
+  max-height: 88vh !important;
+  overflow-y: auto;
+  border-top: 4px solid #FF6900 !important;
+}
+.compta-import-modal-body { padding-top: 4px; }
+@media (max-width: 700px) {
+  .compta-import-modal { width: 96vw !important; max-height: 92vh !important; padding: 16px !important; }
+}
+
+/* Bouton Mouvements orange visible */
+.compta-btn-mouv {
+  background: linear-gradient(135deg, #FF6900, #ff8c3a) !important;
+  color: #fff !important;
+  border: 0 !important;
+  font-weight: 800;
+  border-radius: 9px !important;
+  padding: 7px 12px !important;
+  box-shadow: 0 4px 14px rgba(255, 105, 0, 0.35);
+  white-space: nowrap;
+}
+.compta-btn-mouv:hover { filter: brightness(1.07); }
