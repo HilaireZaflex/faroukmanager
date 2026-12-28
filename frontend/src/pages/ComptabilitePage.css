@@ -3435,3 +3435,25 @@
   z-index: 2;
 }
 .compta-pdv-link:hover { background: rgba(255, 105, 0, 0.22) !important; text-decoration: none !important; }
+
+/* Distinction visuelle : Fiche PDV (bleu) vs Mouvements (orange) */
+.compta-fiche-modal { border-top: 4px solid #4a9eff !important; }
+.compta-fiche-eyebrow { color: #4a9eff !important; }
+.compta-fiche-modal .compta-modal-head h2 { color: #eaf2ff; }
+
+.compta-mouvements-modal { border-top: 4px solid #FF6900 !important; }
+.compta-mouv-eyebrow {
+  display: inline-block; margin-bottom: 4px;
+  font-size: 10.5px; font-weight: 900; letter-spacing: 1.2px; text-transform: uppercase;
+  color: #FF6900;
+}
+.compta-mouvements-modal .compta-modal-head h2 { color: #fff; }
+
+.compta-fiche-hint {
+  margin-top: 4px; padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(74, 158, 255, 0.08);
+  border: 1px dashed rgba(74, 158, 255, 0.35);
+  color: #b9cdf0; font-size: 12.5px; line-height: 1.55;
+}
+.compta-fiche-hint b { color: #eaf2ff; }

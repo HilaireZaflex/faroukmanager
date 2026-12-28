@@ -1593,30 +1593,10 @@ function FichePdvModal({ pdv, onClose }) {
               </div>
             </section>
 
-            <section className="compta-fiche-section">
-              <h3 className="compta-fiche-section-title">
-                Derniers mouvements
-                {items.length > 0 ? ` (${Math.min(items.length, 8)} sur ${items.length})` : ''}
-              </h3>
-              {items.length === 0 ? (
-                <ComptaState
-                  type="empty"
-                  icon="📋"
-                  title="Aucun mouvement"
-                  message="Ce PDV n’a aucune ligne UV ni opération espèces validée."
-                />
-              ) : (
-                <div className="compta-op-list compta-op-list-compact">
-                  {items.slice(0, 8).map((m) => (
-                    <MouvementCarte
-                      key={`${m.categorie}-${m.id}`}
-                      m={m}
-                      compact
-                    />
-                  ))}
-                </div>
-              )}
-            </section>
+            <div className="compta-fiche-hint">
+              💡 L’historique complet des mouvements (UV + espèces, filtrable par date) s’ouvre avec le bouton
+              <b> « Mouvements » </b> de la ligne du PDV.
+            </div>
           </>
         )}
       </div>
@@ -1656,9 +1636,10 @@ function MouvementsModal({ pdv, onClose }) {
 
   return (
     <div className="compta-modal-overlay" onClick={onClose}>
-      <div className="compta-modal" onClick={(e) => e.stopPropagation()}>
+      <div className="compta-modal compta-mouvements-modal" onClick={(e) => e.stopPropagation()}>
         <div className="compta-modal-head">
           <div>
+            <span className="compta-mouv-eyebrow">↔ Mouvements</span>
             <h2>Mouvements — PDV {data?.numero_pdv || pdv.numero_pdv}</h2>
             <p>{data?.pdv_nom || pdv.pdv_nom}{data?.zone ? ` · ${data.zone}` : ''}</p>
           </div>
