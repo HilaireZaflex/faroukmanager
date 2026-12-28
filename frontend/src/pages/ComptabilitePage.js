@@ -1338,12 +1338,13 @@ function SoldesTab() {
                         ? 'is-vert'
                         : 'is-gris';
                     return (
-                      <tr key={it.pdv_id}>
+                      <tr key={it.pdv_id} onClick={() => setFichePdv(it)} style={{ cursor: 'pointer' }}
+                        title="Cliquer pour voir la fiche du PDV">
                         <td>
                           <button
                             type="button"
                             className="compta-pdv-link"
-                            onClick={() => setFichePdv(it)}
+                            onClick={(e) => { e.stopPropagation(); setFichePdv(it); }}
                             title={`Voir la fiche du PDV ${it.numero_pdv}`}
                           >
                             {it.numero_pdv}
@@ -1366,7 +1367,7 @@ function SoldesTab() {
                           <button
                             type="button"
                             className="btn btn-ghost btn-sm"
-                            onClick={() => setSelectedPdv(it)}
+                            onClick={(e) => { e.stopPropagation(); setSelectedPdv(it); }}
                           >
                             Mouvements
                           </button>
@@ -3826,7 +3827,8 @@ function DashboardTab() {
                   </thead>
                   <tbody>
                     {topCreances.map((it) => (
-                      <tr key={it.pdv_id}>
+                      <tr key={it.pdv_id} onClick={() => setFichePdv(it)} style={{ cursor: 'pointer' }}
+                        title="Cliquer pour voir la fiche du PDV">
                         <td>
                           <div className="compta-pdv-cell">
                             <span className="num">{it.numero_pdv || '—'}</span>

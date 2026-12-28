@@ -3419,3 +3419,19 @@
     flex: 1 1 100%;
   }
 }
+
+/* Ligne PDV cliquable : cible plus grande et visible (surtout mobile) */
+.compta-table-soldes tbody tr { cursor: pointer; }
+.compta-pdv-link {
+  min-height: 32px;
+  padding: 5px 10px !important;
+  border-radius: 8px !important;
+  background: rgba(255, 105, 0, 0.12) !important;
+  border: 1px solid rgba(255, 105, 0, 0.35) !important;
+  font-weight: 800;
+  font-size: 13.5px !important;
+  pointer-events: auto !important;
+  position: relative;
+  z-index: 2;
+}
+.compta-pdv-link:hover { background: rgba(255, 105, 0, 0.22) !important; text-decoration: none !important; }
