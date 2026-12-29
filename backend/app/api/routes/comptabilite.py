@@ -1657,6 +1657,19 @@ def mouvements_pdv(
         .all()
     )
 
+    # Auteur = personne qui a importé le relevé d'origine (affiché dans la colonne Auteur)
+    auteurs_import = {}
+    import_ids = {l.import_id for l in lignes_uv if l.import_id}
+    if import_ids:
+        rows_imp = (
+            db.query(ComptaImport.id, User)
+            .outerjoin(User, User.id == ComptaImport.created_by)
+            .filter(ComptaImport.id.in_(import_ids))
+            .all()
+        )
+        for imp_id, u in rows_imp:
+            auteurs_import[imp_id] = _display_user(u) if u is not None else None
+
     items = []
     for ligne in lignes_uv:
         envoie = int(ligne.envoie or 0)
@@ -1673,11 +1686,14 @@ def mouvements_pdv(
         else:
             sens = "RETOUR"
         item = _item_ligne(ligne, pdv_obj)
+        auteur_import = auteurs_import.get(ligne.import_id)
         item.update({
             "type": "UV",
             "categorie": "UV",
             "sens": sens,
             "date": item["date_heure"],
+            "auteur": auteur_import,
+            "auteur_nom": auteur_import,
         })
         items.append(item)
 

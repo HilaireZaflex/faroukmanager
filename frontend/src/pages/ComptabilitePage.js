@@ -2002,8 +2002,7 @@ function MouvementsModal({ pdv, onClose }) {
                       {voirRetour ? <th className="compta-mv-th-right">Retour</th> : null}
                       {voirEntree ? <th className="compta-mv-th-right">Entrée</th> : null}
                       {voirSortie ? <th className="compta-mv-th-right">Sortie</th> : null}
-                      {voirEspecesCols ? <th>Mode</th> : null}
-                      {voirEspecesCols ? <th>Auteur</th> : null}
+                      <th>Auteur</th>
                       {afficherRecu ? <th>N° reçu</th> : null}
                     </tr>
                   </thead>
@@ -2050,29 +2049,10 @@ function MouvementsModal({ pdv, onClose }) {
                                 : 0}
                             </td>
                           ) : null}
-                          {voirEspecesCols ? (
-                          <td className="compta-mv-mode">
-                            {isEspece ? (
-                              <span className="compta-mv-mode-cell">
-                                <span className="compta-chip compta-chip-mode">
-                                  <span aria-hidden="true">{ESPECE_MODE_ICONS[m.mode] || '💳'}</span>
-                                  {ESPECE_MODE_LABELS[m.mode] || m.mode || '—'}
-                                </span>
-                                {m.mode === 'BANQUE' && m.nom_banque ? (
-                                  <span className="compta-mv-sub">{m.nom_banque}</span>
-                                ) : null}
-                                {m.mode === 'CHEQUE' && m.num_cheque ? (
-                                  <span className="compta-mv-sub">Chèque n° {m.num_cheque}</span>
-                                ) : null}
-                              </span>
-                            ) : '—'}
-                          </td>
-                          ) : null}
-                          {voirEspecesCols ? (
+
                           <td className="compta-mv-auteur">
-                            {isEspece ? (m.auteur || m.auteur_nom || '—') : '—'}
+                            {m.auteur || m.auteur_nom || '—'}
                           </td>
-                          ) : null}
                           {afficherRecu ? (
                             <td className="compta-mv-recu">
                               {isEspece ? (m.num_recu || '—') : ''}
