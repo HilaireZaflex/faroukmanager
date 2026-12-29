@@ -1670,66 +1670,6 @@ const mouvementMeta = (m) => {
   };
 };
 
-function MouvementCarte({ m, compact = false }) {
-  const meta = mouvementMeta(m);
-  const isEspece = m.categorie === 'ESPECES';
-  return (
-    <article className={`compta-op-card ${meta.cls}${compact ? ' compta-op-card-compact' : ''}`}>
-      <div className="compta-op-main">
-        <div className="compta-op-pdv">
-          <span className={`compta-badge ${meta.badge}`}>
-            <span aria-hidden="true">{meta.icon}</span> {meta.label}
-          </span>
-          <span className="compta-op-date">
-            {isEspece ? fmtDateJour(m.date) : fmtDate(m.date_heure || m.date)}
-          </span>
-        </div>
-        <div className="compta-op-amounts">
-          {isEspece ? (
-            <strong className="compta-op-montant">
-              <Montant valeur={m.montant} />
-            </strong>
-          ) : (
-            <>
-              <span className="compta-op-extra">Envoie <Montant valeur={m.envoie} /></span>
-              <span className="compta-op-extra">Retour <Montant valeur={m.retour} /></span>
-            </>
-          )}
-        </div>
-      </div>
-      {!compact && (
-        <div className="compta-op-meta">
-          {isEspece ? (
-            <>
-              <span className="compta-chip compta-chip-mode">
-                <span aria-hidden="true">{ESPECE_MODE_ICONS[m.mode] || '💳'}</span>
-                {ESPECE_MODE_LABELS[m.mode] || m.mode}
-              </span>
-              {m.mode === 'BANQUE' && m.nom_banque ? (
-                <span className="compta-op-extra">Banque : {m.nom_banque}</span>
-              ) : null}
-              {m.mode === 'CHEQUE' && m.num_cheque ? (
-                <span className="compta-op-extra">Chèque n° {m.num_cheque}</span>
-              ) : null}
-              <span className="compta-op-extra">N° reçu : {m.num_recu || '—'}</span>
-              <span className="compta-op-extra">👤 {m.auteur || m.auteur_nom || '—'}</span>
-            </>
-          ) : (
-            <>
-              <span className="compta-op-extra">
-                Solde UV : <Montant valeur={m.solde_uv} />
-              </span>
-              {m.import_id ? (
-                <span className="compta-op-extra">Import #{m.import_id}</span>
-              ) : null}
-            </>
-          )}
-        </div>
-      )}
-    </article>
-  );
-}
-
 function FichePdvModal({ pdv, onClose }) {
   const { data, isLoading, error } = useQuery(
     ['compta-mouvements', pdv.pdv_id, 'fiche'],
@@ -1849,9 +1789,20 @@ function FichePdvModal({ pdv, onClose }) {
   );
 }
 
+const MOUV_FILTER_LABELS = {
+  ENVOIE: 'Total envoie',
+  RETOUR: 'Total retour',
+  RENTREE: 'Entrées',
+  SORTIE: 'Sorties',
+};
+
+// Une ligne UV est ENVOIE ou RETOUR (sens) ; une ligne espèces est RENTREE ou SORTIE (type).
+const mouvementFilterKey = (m) => (m.categorie === 'ESPECES' ? m.type : m.sens);
+
 function MouvementsModal({ pdv, onClose }) {
   const [depuis, setDepuis] = useState('');
   const [jusquA, setJusquA] = useState('');
+  const [typeFilter, setTypeFilter] = useState(null);
 
   const {
     data, isLoading, error, isFetching,
@@ -1874,10 +1825,38 @@ function MouvementsModal({ pdv, onClose }) {
   const tone = solde > 0 ? 'rouge' : solde < 0 ? 'vert' : '';
   const hasFilter = Boolean(depuis || jusquA);
 
+  // Filtrage par type côté client uniquement : les KPI restent calculés par
+  // l'API sur la période de dates (ils ne dépendent pas de typeFilter).
+  const filteredItems = typeFilter
+    ? items.filter((m) => mouvementFilterKey(m) === typeFilter)
+    : items;
+
   const reinitialiser = () => {
     setDepuis('');
     setJusquA('');
   };
+
+  const basculerFiltre = (key) => {
+    if (key === 'SOLDE') {
+      setTypeFilter(null);
+      return;
+    }
+    setTypeFilter((prev) => (prev === key ? null : key));
+  };
+
+  const kpis = [
+    { key: 'ENVOIE', label: 'Total envoie', icon: '📤', value: data?.total_envoie, tone: '' },
+    { key: 'RETOUR', label: 'Total retour', icon: '📥', value: data?.total_retour, tone: '' },
+    { key: 'RENTREE', label: 'Entrées', icon: '🟢', value: data?.total_entrees, tone: '' },
+    { key: 'SORTIE', label: 'Sorties', icon: '🔴', value: data?.total_sorties, tone: '' },
+    { key: 'SOLDE', label: 'Solde', icon: '⚖️', value: solde, tone },
+  ];
+
+  const emptyMessage = items.length === 0
+    ? (hasFilter
+      ? 'Aucun mouvement ne correspond à ces dates.'
+      : 'Ce PDV n’a aucune ligne UV ni opération espèces validée.')
+    : 'Aucune ligne ne correspond au filtre sélectionné. Utilisez « Tous » pour afficher tous les mouvements.';
 
   return (
     <div className="compta-modal-overlay" onClick={onClose}>
@@ -1940,34 +1919,148 @@ function MouvementsModal({ pdv, onClose }) {
           />
         ) : (
           <>
-            <div className="compta-grid">
-              <Stat label="Total envoie" value={<Montant valeur={data?.total_envoie} />} />
-              <Stat label="Total retour" value={<Montant valeur={data?.total_retour} />} />
-              <Stat label="Entrées" value={<Montant valeur={data?.total_entrees} />} />
-              <Stat label="Sorties" value={<Montant valeur={data?.total_sorties} />} />
-              <Stat label="Solde" value={<Montant valeur={solde} />} tone={tone} />
+            <div className="compta-grid compta-mv-kpis">
+              {kpis.map((kpi) => {
+                const isSolde = kpi.key === 'SOLDE';
+                const active = isSolde ? !typeFilter : typeFilter === kpi.key;
+                return (
+                  <button
+                    key={kpi.key}
+                    type="button"
+                    className={`compta-stat compta-mv-kpi${active ? (isSolde ? ' is-all' : ' is-active') : ''}`}
+                    onClick={() => basculerFiltre(kpi.key)}
+                    title={isSolde
+                      ? 'Afficher tous les mouvements'
+                      : `Filtrer le tableau sur les lignes ${kpi.label.replace('Total ', '')}`}
+                    aria-pressed={isSolde ? !typeFilter : active}
+                  >
+                    <div className="compta-stat-top">
+                      <span className="label">{kpi.label}</span>
+                      <span className="compta-stat-icon" aria-hidden="true">{kpi.icon}</span>
+                    </div>
+                    <span className={`value${kpi.tone ? ` ${kpi.tone}` : ''}`}>
+                      <Montant valeur={kpi.value} />
+                    </span>
+                    {active && (
+                      <span className={`compta-mv-kpi-badge${isSolde ? ' is-all' : ''}`}>
+                        {isSolde ? 'Tous' : 'Filtre actif'}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
 
-            <p className="compta-hint">
-              {fmtMontant(data?.count)} mouvement(s)
-              {hasFilter ? ' sur la période filtrée' : ''}
-              {isFetching && !isLoading ? ' · mise à jour…' : ''}.
-            </p>
+            <div className="compta-mv-toolbar">
+              <p className="compta-hint">
+                {fmtMontant(filteredItems.length)} mouvement(s)
+                {typeFilter ? ` affiché(s) sur ${fmtMontant(items.length)}` : ''}
+                {hasFilter ? ' · période filtrée' : ''}
+                {isFetching && !isLoading ? ' · mise à jour…' : ''}
+                .
+              </p>
+              <div className="compta-mv-toolbar-actions">
+                {typeFilter && (
+                  <span className="compta-mv-active-chip">
+                    Filtre : {MOUV_FILTER_LABELS[typeFilter]}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className={`compta-mv-tous${typeFilter ? '' : ' is-active'}`}
+                  onClick={() => setTypeFilter(null)}
+                  disabled={!typeFilter}
+                >
+                  Tous
+                </button>
+              </div>
+            </div>
 
-            {items.length === 0 ? (
+            {filteredItems.length === 0 ? (
               <ComptaState
                 type="empty"
                 icon="📋"
-                title="Aucun mouvement"
-                message={hasFilter
-                  ? 'Aucun mouvement ne correspond à ces dates.'
-                  : 'Ce PDV n’a aucune ligne UV ni opération espèces validée.'}
+                title={items.length === 0 ? 'Aucun mouvement' : 'Aucun mouvement pour ce filtre'}
+                message={emptyMessage}
               />
             ) : (
-              <div className="compta-op-list">
-                {items.map((m) => (
-                  <MouvementCarte key={`${m.categorie}-${m.id}`} m={m} />
-                ))}
+              <div className="table-wrapper compta-mv-table-wrap">
+                <table className="compta-mv-table">
+                  <thead>
+                    <tr>
+                      <th>Date et heure</th>
+                      <th>Type / Sens</th>
+                      <th className="compta-mv-th-right">Envoie</th>
+                      <th className="compta-mv-th-right">Retour</th>
+                      <th className="compta-mv-th-right">Entrée</th>
+                      <th className="compta-mv-th-right">Sortie</th>
+                      <th>Mode</th>
+                      <th>Auteur</th>
+                      <th>N° reçu</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredItems.map((m) => {
+                      const meta = mouvementMeta(m);
+                      const isEspece = m.categorie === 'ESPECES';
+                      const montant = Number(m.montant || 0);
+                      return (
+                        <tr key={`${m.categorie}-${m.id}`}>
+                          <td className="compta-mv-date">
+                            {isEspece ? fmtDateJour(m.date) : fmtDate(m.date_heure || m.date)}
+                          </td>
+                          <td>
+                            <span className={`compta-badge ${meta.badge}`}>
+                              <span aria-hidden="true">{meta.icon}</span> {meta.label}
+                            </span>
+                          </td>
+                          <td className="compta-mv-amount">
+                            {!isEspece && Number(m.envoie || 0) > 0
+                              ? <Montant valeur={m.envoie} />
+                              : '—'}
+                          </td>
+                          <td className="compta-mv-amount">
+                            {!isEspece && Number(m.retour || 0) > 0
+                              ? <Montant valeur={m.retour} />
+                              : '—'}
+                          </td>
+                          <td className="compta-mv-amount">
+                            {isEspece && m.type === 'RENTREE'
+                              ? <Montant valeur={montant} />
+                              : '—'}
+                          </td>
+                          <td className="compta-mv-amount">
+                            {isEspece && m.type === 'SORTIE'
+                              ? <Montant valeur={montant} />
+                              : '—'}
+                          </td>
+                          <td className="compta-mv-mode">
+                            {isEspece ? (
+                              <span className="compta-mv-mode-cell">
+                                <span className="compta-chip compta-chip-mode">
+                                  <span aria-hidden="true">{ESPECE_MODE_ICONS[m.mode] || '💳'}</span>
+                                  {ESPECE_MODE_LABELS[m.mode] || m.mode || '—'}
+                                </span>
+                                {m.mode === 'BANQUE' && m.nom_banque ? (
+                                  <span className="compta-mv-sub">{m.nom_banque}</span>
+                                ) : null}
+                                {m.mode === 'CHEQUE' && m.num_cheque ? (
+                                  <span className="compta-mv-sub">Chèque n° {m.num_cheque}</span>
+                                ) : null}
+                              </span>
+                            ) : '—'}
+                          </td>
+                          <td className="compta-mv-auteur">
+                            {isEspece ? (m.auteur || m.auteur_nom || '—') : '—'}
+                          </td>
+                          <td className="compta-mv-recu">
+                            {isEspece ? (m.num_recu || '—') : ''}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
             )}
             {data?.count > items.length && (
