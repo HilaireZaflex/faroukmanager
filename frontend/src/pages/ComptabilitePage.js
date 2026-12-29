@@ -1984,14 +1984,7 @@ function MouvementsModal({ pdv, onClose }) {
               </div>
             </div>
 
-            {filteredItems.length === 0 ? (
-              <ComptaState
-                type="empty"
-                icon="📋"
-                title={items.length === 0 ? 'Aucun mouvement' : 'Aucun mouvement pour ce filtre'}
-                message={emptyMessage}
-              />
-            ) : (
+            <>
               <div className="table-wrapper compta-mv-table-wrap">
                 <table className="compta-mv-table">
                   <thead>
@@ -2007,6 +2000,16 @@ function MouvementsModal({ pdv, onClose }) {
                     </tr>
                   </thead>
                   <tbody>
+                    {filteredItems.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="compta-mv-empty-cell">
+                          <div className="compta-mv-empty-title">
+                            {items.length === 0 ? 'Aucun mouvement' : 'Aucun mouvement pour ce filtre'}
+                          </div>
+                          <div className="compta-mv-empty-msg">{emptyMessage}</div>
+                        </td>
+                      </tr>
+                    ) : null}
                     {filteredItems.map((m) => {
                       const meta = mouvementMeta(m);
                       const isEspece = m.categorie === 'ESPECES';
@@ -2064,7 +2067,7 @@ function MouvementsModal({ pdv, onClose }) {
                   </tbody>
                 </table>
               </div>
-            )}
+            </>
             {data?.count > items.length && (
               <p className="compta-hint">
                 500 derniers mouvements affichés sur {data.count}.
