@@ -1399,10 +1399,32 @@ def derniere_transaction(
 
 @router.get("/soldes")
 def soldes(
+    gestionnaire: Optional[str] = Query(None),
+    superviseur: Optional[str] = Query(None),
+    etat: Optional[str] = Query(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    """Soldes par PDV du périmètre appelant.
+
+    Filtres optionnels ``gestionnaire`` (nom) et ``superviseur`` (nom) comparés
+    au texte stocké sur PDV (insensible à la casse/espaces), et ``etat``
+    (``CREANCE`` = solde > 0, ``RELIQUAT`` = solde < 0, ``OK`` = solde = 0,
+    ``TOUS`` ou vide = aucun filtre). Le périmètre du rôle reste toujours
+    appliqué ; sans paramètre le comportement est inchangé.
+    """
     role = _require_scope(current_user)
+    nom_gestionnaire, nom_superviseur, _gestionnaire_uid = (
+        _resoudre_filtres_dashboard(
+            db, current_user, role, gestionnaire, None, superviseur,
+        )
+    )
+    etat_filtre = str(etat or "").strip().upper()
+    if etat_filtre in ("", "TOUS", "ALL"):
+        etat_filtre = None
+    elif etat_filtre not in ("CREANCE", "RELIQUAT", "OK"):
+        etat_filtre = None
+
     agg = (
         db.query(
             ComptaLigneUV.pdv_id.label("pdv_id"),
@@ -1449,6 +1471,9 @@ def soldes(
         .outerjoin(especes_agg, especes_agg.c.pdv_id == PDV.id)
     )
     query = _apply_pdv_scope(query, current_user, role)
+    query = _apply_dashboard_pdv_filters(
+        query, nom_gestionnaire, nom_superviseur,
+    )
     rows = query.all()
 
     now = datetime.utcnow()
@@ -1514,6 +1539,13 @@ def soldes(
             "couleur": couleur,
             "jours_creance": jours_creance,
         })
+
+    if etat_filtre == "CREANCE":
+        items = [it for it in items if it["solde"] > 0]
+    elif etat_filtre == "RELIQUAT":
+        items = [it for it in items if it["solde"] < 0]
+    elif etat_filtre == "OK":
+        items = [it for it in items if it["solde"] == 0]
 
     items.sort(key=lambda it: (-it["solde"], it["numero_pdv"] or ""))
     return {"count": len(items), "items": items}

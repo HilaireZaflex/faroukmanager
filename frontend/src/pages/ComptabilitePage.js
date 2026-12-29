@@ -1249,20 +1249,125 @@ function TransactionsTab() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 function SoldesTab() {
+  const { user } = useAuthStore();
+  const role = (user?.role || '').toLowerCase().replace('userrole.', '');
+  const estGestionnaire = role === 'gestionnaire';
+  const estSuperviseur = role === 'superviseur';
+  const monNom = `${user?.prenom || ''} ${user?.nom || ''}`.trim()
+    || user?.email
+    || '';
+
+  const gestionnaireDefaut = estGestionnaire ? monNom : '';
+  const superviseurDefaut = estSuperviseur ? monNom : '';
+
+  const [gestionnaire, setGestionnaire] = useState(gestionnaireDefaut);
+  const [superviseur, setSuperviseur] = useState(superviseurDefaut);
+  const [etat, setEtat] = useState('');
   const [search, setSearch] = useState('');
   const [selectedPdv, setSelectedPdv] = useState(null);
   const [fichePdv, setFichePdv] = useState(null);
 
-  const {
-    data, isLoading, error, refetch,
-  } = useQuery(
-    ['compta-soldes'],
+  // Le périmètre imposé (gestionnaire / superviseur connecté) reste toujours
+  // synchronisé avec le compte connecté.
+  useEffect(() => {
+    setGestionnaire(gestionnaireDefaut);
+    setSuperviseur(superviseurDefaut);
+  }, [gestionnaireDefaut, superviseurDefaut]);
+
+  const filtresQuery = useQuery(
+    ['compta-dashboard-filtres'],
     async () => {
-      const { data: res } = await api.get('/compta/soldes');
+      const { data: res } = await api.get('/compta/dashboard/filtres');
       return res;
     },
-    { refetchOnWindowFocus: false },
+    { refetchOnWindowFocus: false, staleTime: 60000 },
   );
+
+  const {
+    data, isLoading, isFetching, error, refetch,
+  } = useQuery(
+    ['compta-soldes', gestionnaire, superviseur, etat],
+    async () => {
+      const params = {};
+      if (gestionnaire) params.gestionnaire = gestionnaire;
+      if (superviseur) params.superviseur = superviseur;
+      if (etat) params.etat = etat;
+      const { data: res } = await api.get('/compta/soldes', { params });
+      return res;
+    },
+    { refetchOnWindowFocus: false, keepPreviousData: true },
+  );
+
+  const gestionnairesDispos = useMemo(() => {
+    const base = [...(filtresQuery.data?.gestionnaires || [])];
+    if (
+      estGestionnaire
+      && gestionnaireDefaut
+      && !base.some((g) => g.nom_complet === gestionnaireDefaut)
+    ) {
+      base.unshift({ id: user?.id ?? null, nom_complet: gestionnaireDefaut });
+    }
+    return base;
+  }, [filtresQuery.data, estGestionnaire, gestionnaireDefaut, user?.id]);
+
+  const superviseursDispos = useMemo(() => {
+    const vus = new Set();
+    const base = [];
+    for (const s of filtresQuery.data?.superviseurs || []) {
+      if (gestionnaire && !memesNomsCompta(s.gestionnaire, gestionnaire)) continue;
+      const cle = normNomCompta(s.nom);
+      if (vus.has(cle)) continue;
+      vus.add(cle);
+      base.push(s);
+    }
+    if (
+      estSuperviseur
+      && superviseurDefaut
+      && !base.some((s) => s.nom === superviseurDefaut)
+    ) {
+      base.unshift({ nom: superviseurDefaut, gestionnaire: gestionnaire || null });
+    }
+    return base;
+  }, [filtresQuery.data, gestionnaire, estSuperviseur, superviseurDefaut]);
+
+  // Si le superviseur sélectionné sort du périmètre du gestionnaire choisi,
+  // on revient sur « Tous les superviseurs ».
+  useEffect(() => {
+    if (!superviseur || estSuperviseur || !filtresQuery.data) return;
+    const encoreDispo = superviseursDispos.some(
+      (s) => memesNomsCompta(s.nom, superviseur),
+    );
+    if (!encoreDispo) setSuperviseur('');
+  }, [superviseur, estSuperviseur, filtresQuery.data, superviseursDispos]);
+
+  const changerGestionnaire = (value) => {
+    setGestionnaire(value);
+    if (!estSuperviseur) setSuperviseur('');
+  };
+
+  const etatLabel = etat === 'CREANCE'
+    ? 'Créance'
+    : etat === 'RELIQUAT'
+      ? 'Reliquat'
+      : etat === 'OK'
+        ? 'OK / Équilibré'
+        : '';
+
+  const filtresServeurActifs = Boolean(etat)
+    || Boolean(gestionnaire && gestionnaire !== gestionnaireDefaut)
+    || Boolean(superviseur && superviseur !== superviseurDefaut);
+
+  const filtresParDefaut = gestionnaire === gestionnaireDefaut
+    && superviseur === superviseurDefaut
+    && etat === ''
+    && search === '';
+
+  const reinitialiser = () => {
+    setGestionnaire(gestionnaireDefaut);
+    setSuperviseur(superviseurDefaut);
+    setEtat('');
+    setSearch('');
+  };
 
   const items = data?.items || [];
   const term = search.trim().toLowerCase();
@@ -1306,6 +1411,113 @@ function SoldesTab() {
           <div className="compta-hint">Saisissez au moins 2 chiffres pour filtrer.</div>
         )}
 
+        <div className="compta-dash-filters">
+          <div className="compta-dash-filter-field">
+            <label htmlFor="compta-soldes-gestionnaire">Gestionnaire</label>
+            <div className="compta-select-wrap">
+              <select
+                id="compta-soldes-gestionnaire"
+                className="compta-select"
+                value={gestionnaire}
+                onChange={(e) => changerGestionnaire(e.target.value)}
+                disabled={estGestionnaire}
+                aria-label="Filtrer par gestionnaire"
+              >
+                {!estGestionnaire && (
+                  <option value="">Tous les gestionnaires</option>
+                )}
+                {estGestionnaire && gestionnaire === '' && (
+                  <option value="">{monNom || 'Mon périmètre'}</option>
+                )}
+                {gestionnaire
+                  && !gestionnairesDispos.some((g) => g.nom_complet === gestionnaire) && (
+                    <option value={gestionnaire}>{gestionnaire}</option>
+                  )}
+                {gestionnairesDispos.map((g, index) => (
+                  <option
+                    key={`${g.id ?? 'nom'}-${g.nom_complet}-${index}`}
+                    value={g.nom_complet}
+                  >
+                    {g.nom_complet}
+                  </option>
+                ))}
+              </select>
+              <span className="compta-select-chevron" aria-hidden="true" />
+            </div>
+          </div>
+          <div className="compta-dash-filter-field">
+            <label htmlFor="compta-soldes-superviseur">Superviseur</label>
+            <div className="compta-select-wrap">
+              <select
+                id="compta-soldes-superviseur"
+                className="compta-select"
+                value={superviseur}
+                onChange={(e) => setSuperviseur(e.target.value)}
+                disabled={estSuperviseur}
+                aria-label="Filtrer par superviseur"
+              >
+                {!estSuperviseur && (
+                  <option value="">Tous les superviseurs</option>
+                )}
+                {estSuperviseur && superviseur === '' && (
+                  <option value="">{monNom || 'Mon périmètre'}</option>
+                )}
+                {superviseur
+                  && !superviseursDispos.some((s) => s.nom === superviseur) && (
+                    <option value={superviseur}>{superviseur}</option>
+                  )}
+                {superviseursDispos.map((s, index) => (
+                  <option key={`${s.nom}-${index}`} value={s.nom}>
+                    {s.nom}
+                  </option>
+                ))}
+              </select>
+              <span className="compta-select-chevron" aria-hidden="true" />
+            </div>
+          </div>
+          <div className="compta-dash-filter-field">
+            <label htmlFor="compta-soldes-etat">État</label>
+            <div className="compta-select-wrap">
+              <select
+                id="compta-soldes-etat"
+                className="compta-select"
+                value={etat}
+                onChange={(e) => setEtat(e.target.value)}
+                aria-label="Filtrer par état du solde"
+              >
+                <option value="">Tous</option>
+                <option value="CREANCE">Créance</option>
+                <option value="RELIQUAT">Reliquat</option>
+                <option value="OK">OK / Équilibré</option>
+              </select>
+              <span className="compta-select-chevron" aria-hidden="true" />
+            </div>
+          </div>
+        </div>
+
+        <div className="compta-dash-perimetre">
+          <span className="compta-dash-perimetre-text">
+            <span aria-hidden="true">🎯</span>{' '}
+            <strong>
+              {`Périmètre : ${gestionnaire || 'Tous les gestionnaires'} / ${superviseur || 'Tous les superviseurs'}${etatLabel ? ` / ${etatLabel}` : ''}`}
+            </strong>
+          </span>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm compta-dash-reset"
+            onClick={reinitialiser}
+            disabled={filtresParDefaut}
+          >
+            <span aria-hidden="true">↺</span>{' '}Réinitialiser
+          </button>
+        </div>
+
+        {filtresQuery.error && (
+          <div className="compta-dash-filter-error" role="status">
+            ⚠️ Listes de filtres indisponibles : {apiError(filtresQuery.error)}
+          </div>
+        )}
+
         {error && (
           <ComptaState
             type="error"
@@ -1325,11 +1537,15 @@ function SoldesTab() {
           <ComptaState
             type="empty"
             icon="💰"
-            title={items.length === 0 ? 'Aucun PDV dans votre périmètre' : 'Aucun résultat'}
+            title={
+              items.length === 0 && !filtresServeurActifs
+                ? 'Aucun PDV dans votre périmètre'
+                : 'Aucun résultat'
+            }
             message={
-              items.length === 0
+              items.length === 0 && !filtresServeurActifs
                 ? 'Aucun point de vente n’est rattaché à votre périmètre.'
-                : 'Aucun PDV ne correspond à cette recherche.'
+                : 'Aucun PDV ne correspond à ces filtres.'
             }
             onRetry={() => refetch()}
           />
@@ -1337,6 +1553,9 @@ function SoldesTab() {
           <>
             <p className="compta-hint">
               {filtered.length} PDV affiché(s){term.length >= 2 ? ` sur ${items.length}` : ''}.
+              {isFetching && (
+                <span className="compta-pagination-updating"> Mise à jour…</span>
+              )}
             </p>
             <div className="table-wrapper">
               <table className="compta-table-soldes">
