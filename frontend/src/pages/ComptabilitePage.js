@@ -1797,7 +1797,7 @@ const MOUV_FILTER_LABELS = {
 };
 
 // Une ligne UV est ENVOIE ou RETOUR (sens) ; une ligne espèces est RENTREE ou SORTIE (type).
-const mouvementFilterKey = (m) => (m.categorie === 'ESPECES' ? m.type : m.sens);
+const mouvementFilterKey = (m) => String((m.categorie === 'ESPECES' ? (m.type || m.sens) : (m.sens || m.type)) || '').toUpperCase();
 
 function MouvementsModal({ pdv, onClose }) {
   const [depuis, setDepuis] = useState('');
@@ -1830,6 +1830,9 @@ function MouvementsModal({ pdv, onClose }) {
   const filteredItems = typeFilter
     ? items.filter((m) => mouvementFilterKey(m) === typeFilter)
     : items;
+
+  // La colonne « N° reçu » n'a de sens que pour les opérations en espèces.
+  const afficherRecu = typeFilter === 'RENTREE' || typeFilter === 'SORTIE';
 
   const reinitialiser = () => {
     setDepuis('');
@@ -1996,7 +1999,7 @@ function MouvementsModal({ pdv, onClose }) {
                       <th className="compta-mv-th-right">Sortie</th>
                       <th>Mode</th>
                       <th>Auteur</th>
-                      <th>N° reçu</th>
+                      {afficherRecu ? <th>N° reçu</th> : null}
                     </tr>
                   </thead>
                   <tbody>
@@ -2053,9 +2056,11 @@ function MouvementsModal({ pdv, onClose }) {
                           <td className="compta-mv-auteur">
                             {isEspece ? (m.auteur || m.auteur_nom || '—') : '—'}
                           </td>
-                          <td className="compta-mv-recu">
-                            {isEspece ? (m.num_recu || '—') : ''}
-                          </td>
+                          {afficherRecu ? (
+                            <td className="compta-mv-recu">
+                              {isEspece ? (m.num_recu || '—') : ''}
+                            </td>
+                          ) : null}
                         </tr>
                       );
                     })}
