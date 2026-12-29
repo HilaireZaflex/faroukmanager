@@ -230,7 +230,7 @@ function BadgeCouleur({ couleur }) {
     : couleur === 'VERT'
       ? 'compta-badge-vert'
       : 'compta-badge-gris';
-  const label = couleur === 'ROUGE' ? 'Créance' : couleur === 'VERT' ? 'Avoir' : 'Équilibré';
+  const label = couleur === 'ROUGE' ? 'Créance' : couleur === 'VERT' ? 'Reliquat' : 'Équilibré';
   return <span className={`compta-badge ${cls}`}>{couleur} · {label}</span>;
 }
 
@@ -1283,7 +1283,7 @@ function SoldesTab() {
       <Legende
         onglet="soldes"
         titre="Comprendre les soldes PDV"
-        texte="Position de chaque PDV : total des envoies et retours UV, rentrées et sorties espèces, puis solde = (envoie + sorties) − (entrées + retour). Rouge = le PDV nous doit (créance), vert = nous lui devons (avoir), gris = équilibré. Les jours de créance indiquent depuis combien de temps la dernière activité n'a pas bougé."
+        texte="Position de chaque PDV : total des envoies et retours UV, rentrées et sorties espèces, puis solde = (envoie + sorties) − (entrées + retour). Rouge = le PDV nous doit (créance), vert = nous lui devons (reliquat), gris = équilibré. Les jours de créance indiquent depuis combien de temps la dernière activité n'a pas bougé."
       />
       <div className="compta-card">
         <div className="compta-head-row">
@@ -3978,13 +3978,13 @@ function DashboardTab() {
       <Legende
         onglet="dashboard"
         titre="Comprendre le tableau de bord"
-        texte="Vue d'ensemble du périmètre : ce que les PDV nous doivent (créances, en rouge) et ce que nous leur devons (avoirs, en vert). Les montants UV viennent des relevés importés, les espèces des saisies des superviseurs. Les validations en attente sont les journées que le gestionnaire doit approuver."
+        texte="Vue d'ensemble du périmètre : ce que les PDV nous doivent (créances, en rouge) et ce que nous leur devons (reliquats, en vert). Les montants UV viennent des relevés importés, les espèces des saisies des superviseurs. Les validations en attente sont les journées que le gestionnaire doit approuver."
       />
       <div className="compta-head-row">
         <div>
           <h2 style={{ margin: 0 }}>Tableau de bord comptable</h2>
           <p className="compta-hint" style={{ margin: '4px 0 0' }}>
-            Créances, avoirs, soldes et activité de récupération.
+            Créances, reliquats, soldes et activité de récupération.
           </p>
         </div>
         <button
@@ -4032,7 +4032,7 @@ function DashboardTab() {
               icon="⚠️"
             />
             <Stat
-              label="Avoirs"
+              label="Reliquats"
               value={<Montant valeur={d.montant_avoirs} />}
               tone="vert"
               sub={`${d.nb_avoirs ?? 0} PDV`}
