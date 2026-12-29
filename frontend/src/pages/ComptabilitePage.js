@@ -1833,6 +1833,11 @@ function MouvementsModal({ pdv, onClose }) {
 
   // La colonne « N° reçu » n'a de sens que pour les opérations en espèces.
   const afficherRecu = typeFilter === 'RENTREE' || typeFilter === 'SORTIE';
+  const voirEnvoie = !typeFilter || typeFilter === 'ENVOIE';
+  const voirRetour = !typeFilter || typeFilter === 'RETOUR';
+  const voirEntree = !typeFilter || typeFilter === 'RENTREE';
+  const voirSortie = !typeFilter || typeFilter === 'SORTIE';
+  const voirEspecesCols = !typeFilter || typeFilter === 'RENTREE' || typeFilter === 'SORTIE';
 
   const reinitialiser = () => {
     setDepuis('');
@@ -1993,12 +1998,12 @@ function MouvementsModal({ pdv, onClose }) {
                     <tr>
                       <th>Date et heure</th>
                       <th>Type / Sens</th>
-                      <th className="compta-mv-th-right">Envoie</th>
-                      <th className="compta-mv-th-right">Retour</th>
-                      <th className="compta-mv-th-right">Entrée</th>
-                      <th className="compta-mv-th-right">Sortie</th>
-                      <th>Mode</th>
-                      <th>Auteur</th>
+                      {voirEnvoie ? <th className="compta-mv-th-right">Envoie</th> : null}
+                      {voirRetour ? <th className="compta-mv-th-right">Retour</th> : null}
+                      {voirEntree ? <th className="compta-mv-th-right">Entrée</th> : null}
+                      {voirSortie ? <th className="compta-mv-th-right">Sortie</th> : null}
+                      {voirEspecesCols ? <th>Mode</th> : null}
+                      {voirEspecesCols ? <th>Auteur</th> : null}
                       {afficherRecu ? <th>N° reçu</th> : null}
                     </tr>
                   </thead>
@@ -2017,26 +2022,35 @@ function MouvementsModal({ pdv, onClose }) {
                               <span aria-hidden="true">{meta.icon}</span> {meta.label}
                             </span>
                           </td>
-                          <td className="compta-mv-amount">
-                            {!isEspece && Number(m.envoie || 0) > 0
-                              ? <Montant valeur={m.envoie} />
-                              : '—'}
-                          </td>
-                          <td className="compta-mv-amount">
-                            {!isEspece && Number(m.retour || 0) > 0
-                              ? <Montant valeur={m.retour} />
-                              : '—'}
-                          </td>
-                          <td className="compta-mv-amount">
-                            {isEspece && m.type === 'RENTREE'
-                              ? <Montant valeur={montant} />
-                              : '—'}
-                          </td>
-                          <td className="compta-mv-amount">
-                            {isEspece && m.type === 'SORTIE'
-                              ? <Montant valeur={montant} />
-                              : '—'}
-                          </td>
+                          {voirEnvoie ? (
+                            <td className="compta-mv-amount">
+                              {!isEspece && Number(m.envoie || 0) > 0
+                                ? <Montant valeur={m.envoie} />
+                                : 0}
+                            </td>
+                          ) : null}
+                          {voirRetour ? (
+                            <td className="compta-mv-amount">
+                              {!isEspece && Number(m.retour || 0) > 0
+                                ? <Montant valeur={m.retour} />
+                                : 0}
+                            </td>
+                          ) : null}
+                          {voirEntree ? (
+                            <td className="compta-mv-amount">
+                              {isEspece && m.type === 'RENTREE'
+                                ? <Montant valeur={montant} />
+                                : 0}
+                            </td>
+                          ) : null}
+                          {voirSortie ? (
+                            <td className="compta-mv-amount">
+                              {isEspece && m.type === 'SORTIE'
+                                ? <Montant valeur={montant} />
+                                : 0}
+                            </td>
+                          ) : null}
+                          {voirEspecesCols ? (
                           <td className="compta-mv-mode">
                             {isEspece ? (
                               <span className="compta-mv-mode-cell">
@@ -2053,9 +2067,12 @@ function MouvementsModal({ pdv, onClose }) {
                               </span>
                             ) : '—'}
                           </td>
+                          ) : null}
+                          {voirEspecesCols ? (
                           <td className="compta-mv-auteur">
                             {isEspece ? (m.auteur || m.auteur_nom || '—') : '—'}
                           </td>
+                          ) : null}
                           {afficherRecu ? (
                             <td className="compta-mv-recu">
                               {isEspece ? (m.num_recu || '—') : ''}
