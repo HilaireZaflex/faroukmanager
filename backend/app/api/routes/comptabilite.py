@@ -3845,20 +3845,206 @@ def _dernieres_dates_import(db: Session) -> dict:
     return {int(user_id): dt for user_id, dt in rows if user_id is not None}
 
 
-@router.get("/dashboard")
-def dashboard(
+def _trouver_compte_gestionnaire_par_nom(
+    db: Session, nom: Optional[str], users: Optional[list] = None,
+):
+    """Retourne le compte utilisateur correspondant à un nom de gestionnaire.
+
+    Les PDV stockent le gestionnaire en texte libre : on compare les variantes
+    « prénom nom » / « nom prénom » et on privilégie un compte gestionnaire actif.
+    """
+    variantes = set(_name_variants(nom))
+    if not variantes:
+        return None
+    if users is None:
+        users = db.query(User).all()
+    meilleur = None
+    for candidat in users:
+        if not (set(_name_variants(_user_full_name(candidat))) & variantes):
+            continue
+        if _role(candidat) == "gestionnaire":
+            if candidat.is_active:
+                return candidat
+            if meilleur is None:
+                meilleur = candidat
+        elif meilleur is None:
+            meilleur = candidat
+    return meilleur
+
+
+def _resoudre_filtres_dashboard(
+    db: Session,
+    user: User,
+    role: str,
+    gestionnaire: Optional[str],
+    gestionnaire_id: Optional[int],
+    superviseur: Optional[str],
+):
+    """Filtres effectifs du tableau de bord.
+
+    - gestionnaire connecté : son propre nom est imposé (tout filtre ignoré) ;
+    - superviseur connecté : son propre nom est imposé (tout filtre ignoré) ;
+    - rôle à accès complet : filtre libre par nom de gestionnaire et/ou de
+      superviseur (``gestionnaire_id`` accepté en complément de ``gestionnaire``).
+    """
+    nom_gestionnaire = (
+        str(gestionnaire).strip()
+        if gestionnaire is not None and str(gestionnaire).strip() else None
+    )
+    nom_superviseur = (
+        str(superviseur).strip()
+        if superviseur is not None and str(superviseur).strip() else None
+    )
+    gestionnaire_uid = None
+
+    if role == "gestionnaire":
+        nom_gestionnaire = _user_full_name(user) or None
+        nom_superviseur = None
+        gestionnaire_uid = user.id
+    elif role == "superviseur":
+        nom_gestionnaire = None
+        nom_superviseur = _user_full_name(user) or None
+    else:
+        if gestionnaire_id is not None:
+            cible = db.query(User).filter(User.id == int(gestionnaire_id)).first()
+            if cible is not None:
+                nom_gestionnaire = _user_full_name(cible) or nom_gestionnaire
+                gestionnaire_uid = cible.id
+        if nom_gestionnaire and gestionnaire_uid is None:
+            cible = _trouver_compte_gestionnaire_par_nom(db, nom_gestionnaire)
+            if cible is not None:
+                nom_gestionnaire = _user_full_name(cible) or nom_gestionnaire
+                gestionnaire_uid = cible.id
+
+    return nom_gestionnaire, nom_superviseur, gestionnaire_uid
+
+
+def _apply_dashboard_pdv_filters(
+    query, nom_gestionnaire: Optional[str], nom_superviseur: Optional[str],
+):
+    """Restreint une requête jointe à PDV aux filtres gestionnaire/superviseur."""
+    if nom_gestionnaire:
+        query = query.filter(_name_eq(PDV.gestionnaire, nom_gestionnaire))
+    if nom_superviseur:
+        query = query.filter(_name_eq(PDV.superviseur, nom_superviseur))
+    return query
+
+
+def _apply_dashboard_journee_filters(
+    query,
+    pdv_rows: list,
+    nom_gestionnaire: Optional[str],
+    nom_superviseur: Optional[str],
+):
+    """Restreint les journées aux superviseurs des PDV du périmètre filtré."""
+    if not nom_gestionnaire and not nom_superviseur:
+        return query
+    variantes_superviseurs = set()
+    for row in pdv_rows:
+        # pdv_rows : (id, numero_pdv, nom, superviseur, gestionnaire)
+        variantes_superviseurs.update(_name_variants(row[3]))
+    if not variantes_superviseurs:
+        return query.filter(ComptaJournee.id == -1)
+    return query.filter(or_(*[
+        func.lower(func.trim(ComptaJournee.superviseur_nom)) == variante
+        for variante in sorted(variantes_superviseurs)
+    ]))
+
+
+@router.get("/dashboard/filtres")
+def dashboard_filtres(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Indicateurs consolidés du module Comptabilité (périmètre appelant)."""
+    """Listes déroulantes du tableau de bord, limitées au périmètre appelant."""
+    role = _require_scope(current_user)
+
+    pdv_query = db.query(PDV.gestionnaire, PDV.superviseur)
+    pdv_query = _apply_pdv_scope(pdv_query, current_user, role)
+    rows = pdv_query.all()
+
+    # Affichage canonique des gestionnaires (nom du compte si retrouvé).
+    users = db.query(User).all()
+    affichage_gestionnaire = {}
+    gestionnaires = {}
+    for gest_raw, _sup_raw in rows:
+        nom = str(gest_raw or "").strip()
+        if not nom:
+            continue
+        cle = _norm_name(nom)
+        if cle in affichage_gestionnaire:
+            continue
+        compte = _trouver_compte_gestionnaire_par_nom(db, nom, users)
+        libelle = _user_full_name(compte) if compte is not None else nom
+        affichage_gestionnaire[cle] = libelle
+        cle_dedup = ("compte", compte.id) if compte is not None else ("nom", cle)
+        if cle_dedup not in gestionnaires:
+            gestionnaires[cle_dedup] = {
+                "id": compte.id if compte is not None else None,
+                "nom_complet": libelle,
+            }
+
+    # Une entrée par couple (superviseur, gestionnaire) distinct dans les PDV.
+    superviseurs = {}
+    for gest_raw, sup_raw in rows:
+        nom_sup = str(sup_raw or "").strip()
+        if not nom_sup:
+            continue
+        nom_gest = str(gest_raw or "").strip()
+        libelle_gest = affichage_gestionnaire.get(_norm_name(nom_gest), nom_gest or None)
+        cle = (_norm_name(nom_sup), _norm_name(libelle_gest))
+        if cle not in superviseurs:
+            superviseurs[cle] = {
+                "nom": nom_sup,
+                "gestionnaire": libelle_gest,
+            }
+
+    liste_gestionnaires = sorted(
+        gestionnaires.values(),
+        key=lambda it: _norm_name(it["nom_complet"]),
+    )
+    liste_superviseurs = sorted(
+        superviseurs.values(),
+        key=lambda it: (_norm_name(it["nom"]), _norm_name(it["gestionnaire"])),
+    )
+    return {
+        "gestionnaires": liste_gestionnaires,
+        "superviseurs": liste_superviseurs,
+    }
+
+
+@router.get("/dashboard")
+def dashboard(
+    gestionnaire: Optional[str] = Query(None),
+    gestionnaire_id: Optional[int] = Query(None),
+    superviseur: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Indicateurs consolidés du module Comptabilité (périmètre appelant).
+
+    Filtres optionnels ``gestionnaire`` (nom) / ``gestionnaire_id`` (id compte)
+    et ``superviseur`` (nom). Les rôles restreints sont toujours ramenés à leur
+    propre périmètre. Sans filtre, le comportement reste inchangé.
+    """
     role = _require_scope(current_user)
     now = datetime.utcnow()
+
+    nom_gestionnaire, nom_superviseur, _gestionnaire_uid = (
+        _resoudre_filtres_dashboard(
+            db, current_user, role, gestionnaire, gestionnaire_id, superviseur,
+        )
+    )
+    filtres_dashboard_actifs = bool(nom_gestionnaire or nom_superviseur)
 
     # ── PDV du périmètre ────────────────────────────────────────────────────
     pdv_query = db.query(
         PDV.id, PDV.numero_pdv, PDV.nom, PDV.superviseur, PDV.gestionnaire,
     )
     pdv_query = _apply_pdv_scope(pdv_query, current_user, role)
+    pdv_query = _apply_dashboard_pdv_filters(
+        pdv_query, nom_gestionnaire, nom_superviseur,
+    )
     pdv_rows = pdv_query.all()
     nb_pdv = len(pdv_rows)
     pdv_meta = {row[0]: row for row in pdv_rows}
@@ -3872,6 +4058,9 @@ def dashboard(
         .join(PDV, PDV.id == ComptaLigneUV.pdv_id)
     )
     uv_query = _apply_pdv_scope(uv_query, current_user, role)
+    uv_query = _apply_dashboard_pdv_filters(
+        uv_query, nom_gestionnaire, nom_superviseur,
+    )
     uv_totaux = uv_query.first() or (0, 0)
     total_envoie = int(uv_totaux[0] or 0)
     total_retour = int(uv_totaux[1] or 0)
@@ -3888,6 +4077,9 @@ def dashboard(
         .join(PDV, PDV.id == ComptaLigneUV.pdv_id)
     )
     solde_query = _apply_pdv_scope(solde_query, current_user, role)
+    solde_query = _apply_dashboard_pdv_filters(
+        solde_query, nom_gestionnaire, nom_superviseur,
+    )
     solde_rows = solde_query.group_by(ComptaLigneUV.pdv_id).all()
 
     nb_creances = 0
@@ -3941,6 +4133,9 @@ def dashboard(
         ))
     )
     esp_query = _apply_pdv_scope(esp_query, current_user, role)
+    esp_query = _apply_dashboard_pdv_filters(
+        esp_query, nom_gestionnaire, nom_superviseur,
+    )
     esp_totaux = esp_query.first() or (0, 0)
     total_rentrees = int(esp_totaux[0] or 0)
     total_sorties = int(esp_totaux[1] or 0)
@@ -3987,6 +4182,9 @@ def dashboard(
         ))
     )
     group_query = _apply_pdv_scope(group_query, current_user, role)
+    group_query = _apply_dashboard_pdv_filters(
+        group_query, nom_gestionnaire, nom_superviseur,
+    )
     for sup_raw, gest_raw, nb_ops, rentrees, sorties in group_query.group_by(
         PDV.superviseur, PDV.gestionnaire,
     ).all():
@@ -4027,10 +4225,27 @@ def dashboard(
     journee_query = _apply_journee_scope(
         journee_query, db, current_user, role,
     )
+    # Les rôles restreints sont déjà filtrés par _apply_journee_scope ; on
+    # n'ajoute le filtre PDV que pour un accès complet réellement filtré.
+    filtres_a_appliquer = role in FULL_ACCESS_ROLES and filtres_dashboard_actifs
+    if filtres_a_appliquer:
+        journee_query = _apply_dashboard_journee_filters(
+            journee_query, pdv_rows, nom_gestionnaire, nom_superviseur,
+        )
     validations_en_attente = int(journee_query.scalar() or 0)
 
     # ── Imports du jour / en retard ─────────────────────────────────────────
     gestionnaires = _gestionnaires_actifs_perimetre(db, current_user, role)
+    if filtres_a_appliquer:
+        # Ne compter que les gestionnaires rattachés aux PDV du périmètre
+        # sélectionné (le nom du gestionnaire est stocké sur le PDV).
+        variantes_gestionnaires = set()
+        for row in pdv_rows:
+            variantes_gestionnaires.update(_name_variants(row[4]))
+        gestionnaires = [
+            u for u in gestionnaires
+            if set(_name_variants(_user_full_name(u))) & variantes_gestionnaires
+        ]
     imports_jour = _imports_du_jour(db)
     imports_aujourdhui = sum(1 for u in gestionnaires if u.id in imports_jour)
     imports_en_retard = sum(1 for u in gestionnaires if u.id not in imports_jour)
@@ -4041,6 +4256,9 @@ def dashboard(
         .join(PDV, PDV.id == ComptaLigneUV.pdv_id)
     )
     last_query = _apply_pdv_scope(last_query, current_user, role)
+    last_query = _apply_dashboard_pdv_filters(
+        last_query, nom_gestionnaire, nom_superviseur,
+    )
     last_row = (
         last_query
         .order_by(ComptaLigneUV.date_heure.desc(), ComptaLigneUV.id.desc())

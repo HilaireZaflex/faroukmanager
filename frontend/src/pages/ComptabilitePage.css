@@ -682,6 +682,109 @@
   height: 100%;
 }
 
+/* ── Barre de filtres du tableau de bord ─────────────────────────────────── */
+.compta-page .compta-dash-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  padding: 14px 16px;
+  margin-bottom: 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  backdrop-filter: blur(10px);
+}
+
+.compta-page .compta-dash-filter-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1 1 220px;
+  min-width: 160px;
+  max-width: 360px;
+}
+
+.compta-page .compta-dash-filter-field label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--text-muted);
+}
+
+.compta-page .compta-dash-filter-field .compta-select-wrap {
+  width: 100%;
+}
+
+.compta-page .compta-dash-filter-field select.compta-select {
+  width: 100%;
+}
+
+.compta-page .compta-dash-perimetre {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(255, 105, 0, 0.34);
+  background: linear-gradient(
+    90deg,
+    rgba(255, 105, 0, 0.16) 0%,
+    rgba(255, 105, 0, 0.04) 100%
+  );
+  color: #ffb37a;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.compta-page .compta-dash-perimetre-text strong {
+  color: #FF6900;
+  font-weight: 800;
+}
+
+.compta-page .compta-dash-perimetre .compta-dash-reset {
+  background: rgba(255, 105, 0, 0.08);
+  border: 1px solid rgba(255, 105, 0, 0.4);
+  color: #ffb37a;
+  white-space: nowrap;
+}
+
+.compta-page .compta-dash-perimetre .compta-dash-reset:hover:not(:disabled) {
+  background: rgba(255, 105, 0, 0.18);
+  border-color: #FF6900;
+  color: #ffd0a8;
+}
+
+.compta-page .compta-dash-perimetre .compta-dash-reset:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.compta-page .compta-dash-filter-error {
+  margin: -6px 0 14px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 71, 87, 0.1);
+  border: 1px solid rgba(255, 71, 87, 0.32);
+  color: #ff8a95;
+  font-size: 12px;
+}
+
+@media (max-width: 720px) {
+  .compta-page .compta-dash-filter-field {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+
+  .compta-page .compta-dash-perimetre {
+    align-items: flex-start;
+  }
+}
+
 .compta-texte-rouge { color: #ff6b7a; }
 .compta-texte-vert { color: #4fe0b4; }
 .compta-nowrap { white-space: nowrap; }
