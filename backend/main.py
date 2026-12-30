@@ -465,6 +465,44 @@ async def auto_migrate():
         "CREATE INDEX IF NOT EXISTS ix_compta_journees_date ON compta_journees (date)",
         "CREATE INDEX IF NOT EXISTS ix_compta_journees_statut ON compta_journees (statut)",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_compta_journees_sup_date ON compta_journees (superviseur_id, date)",
+        # ── Comptabilité Lot 5 : trésorerie / caisse des gestionnaires ──
+        """CREATE TABLE IF NOT EXISTS compta_caisse_soldes_initiaux (
+            id SERIAL PRIMARY KEY,
+            gestionnaire_id INTEGER REFERENCES users(id),
+            gestionnaire_nom VARCHAR(200) NOT NULL,
+            date_reference DATE NOT NULL,
+            montant BIGINT NOT NULL DEFAULT 0,
+            created_by INTEGER REFERENCES users(id),
+            created_at TIMESTAMP DEFAULT NOW() NOT NULL,
+            updated_at TIMESTAMP DEFAULT NOW() NOT NULL
+        )""",
+        "CREATE INDEX IF NOT EXISTS ix_compta_caisse_solde_init_gestionnaire_id ON compta_caisse_soldes_initiaux (gestionnaire_id)",
+        "CREATE INDEX IF NOT EXISTS ix_compta_caisse_solde_init_gestionnaire_nom ON compta_caisse_soldes_initiaux (gestionnaire_nom)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_compta_caisse_solde_init_nom_date ON compta_caisse_soldes_initiaux (gestionnaire_nom, date_reference)",
+        """CREATE TABLE IF NOT EXISTS compta_caisse_mouvements (
+            id SERIAL PRIMARY KEY,
+            type VARCHAR(30) NOT NULL,
+            emetteur_id INTEGER REFERENCES users(id),
+            emetteur_nom VARCHAR(200),
+            emetteur_role VARCHAR(30),
+            destinataire_id INTEGER REFERENCES users(id),
+            destinataire_nom VARCHAR(200),
+            date DATE NOT NULL,
+            montant BIGINT NOT NULL,
+            num_recu VARCHAR(60),
+            motif TEXT,
+            statut VARCHAR(20) DEFAULT 'BROUILLON' NOT NULL,
+            modifiable_jusqu_a TIMESTAMP NOT NULL,
+            auteur_id INTEGER REFERENCES users(id),
+            created_at TIMESTAMP DEFAULT NOW() NOT NULL,
+            updated_at TIMESTAMP DEFAULT NOW() NOT NULL
+        )""",
+        "CREATE INDEX IF NOT EXISTS ix_compta_caisse_mvt_type ON compta_caisse_mouvements (type)",
+        "CREATE INDEX IF NOT EXISTS ix_compta_caisse_mvt_emetteur ON compta_caisse_mouvements (emetteur_id)",
+        "CREATE INDEX IF NOT EXISTS ix_compta_caisse_mvt_destinataire ON compta_caisse_mouvements (destinataire_id)",
+        "CREATE INDEX IF NOT EXISTS ix_compta_caisse_mvt_date ON compta_caisse_mouvements (date)",
+        "CREATE INDEX IF NOT EXISTS ix_compta_caisse_mvt_statut ON compta_caisse_mouvements (statut)",
+        "CREATE INDEX IF NOT EXISTS ix_compta_caisse_mvt_auteur ON compta_caisse_mouvements (auteur_id)",
     ]
     try:
         with engine.connect() as conn:
@@ -683,6 +721,44 @@ async def auto_migrate():
                     "CREATE INDEX IF NOT EXISTS ix_compta_journees_date ON compta_journees (date)",
                     "CREATE INDEX IF NOT EXISTS ix_compta_journees_statut ON compta_journees (statut)",
                     "CREATE UNIQUE INDEX IF NOT EXISTS uq_compta_journees_sup_date ON compta_journees (superviseur_id, date)",
+                    # ── Comptabilité Lot 5 : trésorerie / caisse des gestionnaires (parité SQLite) ──
+                    """CREATE TABLE IF NOT EXISTS compta_caisse_soldes_initiaux (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        gestionnaire_id INTEGER REFERENCES users(id),
+                        gestionnaire_nom VARCHAR(200) NOT NULL,
+                        date_reference DATE NOT NULL,
+                        montant BIGINT NOT NULL DEFAULT 0,
+                        created_by INTEGER REFERENCES users(id),
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
+                    )""",
+                    "CREATE INDEX IF NOT EXISTS ix_compta_caisse_solde_init_gestionnaire_id ON compta_caisse_soldes_initiaux (gestionnaire_id)",
+                    "CREATE INDEX IF NOT EXISTS ix_compta_caisse_solde_init_gestionnaire_nom ON compta_caisse_soldes_initiaux (gestionnaire_nom)",
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_compta_caisse_solde_init_nom_date ON compta_caisse_soldes_initiaux (gestionnaire_nom, date_reference)",
+                    """CREATE TABLE IF NOT EXISTS compta_caisse_mouvements (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        type VARCHAR(30) NOT NULL,
+                        emetteur_id INTEGER REFERENCES users(id),
+                        emetteur_nom VARCHAR(200),
+                        emetteur_role VARCHAR(30),
+                        destinataire_id INTEGER REFERENCES users(id),
+                        destinataire_nom VARCHAR(200),
+                        date DATE NOT NULL,
+                        montant BIGINT NOT NULL,
+                        num_recu VARCHAR(60),
+                        motif TEXT,
+                        statut VARCHAR(20) DEFAULT 'BROUILLON' NOT NULL,
+                        modifiable_jusqu_a TIMESTAMP NOT NULL,
+                        auteur_id INTEGER REFERENCES users(id),
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
+                    )""",
+                    "CREATE INDEX IF NOT EXISTS ix_compta_caisse_mvt_type ON compta_caisse_mouvements (type)",
+                    "CREATE INDEX IF NOT EXISTS ix_compta_caisse_mvt_emetteur ON compta_caisse_mouvements (emetteur_id)",
+                    "CREATE INDEX IF NOT EXISTS ix_compta_caisse_mvt_destinataire ON compta_caisse_mouvements (destinataire_id)",
+                    "CREATE INDEX IF NOT EXISTS ix_compta_caisse_mvt_date ON compta_caisse_mouvements (date)",
+                    "CREATE INDEX IF NOT EXISTS ix_compta_caisse_mvt_statut ON compta_caisse_mouvements (statut)",
+                    "CREATE INDEX IF NOT EXISTS ix_compta_caisse_mvt_auteur ON compta_caisse_mouvements (auteur_id)",
                 ]:
                     try:
                         conn.execute(text(sql))

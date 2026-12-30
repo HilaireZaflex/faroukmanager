@@ -161,6 +161,77 @@ class ComptaJournee(Base):
     )
 
 
+class ComptaCaisseSoldeInitial(Base):
+    """Solde initial (argent liquide) de la caisse d'un gestionnaire.
+
+    Le solde initial est saisi une seule fois au démarrage avec une date
+    précise. Seul l'administrateur peut ensuite le modifier (action tracée
+    dans ``compta_audit``).
+    """
+
+    __tablename__ = "compta_caisse_soldes_initiaux"
+    __table_args__ = (
+        UniqueConstraint(
+            "gestionnaire_nom", "date_reference",
+            name="uq_compta_caisse_solde_init_nom_date",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    gestionnaire_id = Column(
+        Integer, ForeignKey("users.id"), nullable=True, index=True,
+    )
+    gestionnaire_nom = Column(String(200), nullable=False, index=True)
+    date_reference = Column(Date, nullable=False)
+    # Montant FCFA entier.
+    montant = Column(BigInteger, nullable=False, default=0)
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False,
+    )
+
+
+class ComptaCaisseMouvement(Base):
+    """Mouvement de trésorerie entre caisses.
+
+    - ``REMISE_SUPERVISEUR`` : un superviseur remet de l'argent à un
+      gestionnaire (émetteur = superviseur, destinataire = gestionnaire).
+    - ``TRANSFERT_GESTIONNAIRE`` : un gestionnaire envoie de l'argent à un
+      autre gestionnaire (émetteur = gestionnaire, destinataire = gestionnaire).
+
+    Les mouvements sont créés en ``BROUILLON`` puis validés (application
+    automatique immédiate). Ils restent modifiables / annulables pendant
+    7 jours (sauf validation par un tiers, override admin tracé).
+    """
+
+    __tablename__ = "compta_caisse_mouvements"
+
+    id = Column(Integer, primary_key=True, index=True)
+    # 'REMISE_SUPERVISEUR' | 'TRANSFERT_GESTIONNAIRE'
+    type = Column(String(30), nullable=False, index=True)
+    emetteur_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    emetteur_nom = Column(String(200), nullable=True)
+    emetteur_role = Column(String(30), nullable=True)
+    destinataire_id = Column(
+        Integer, ForeignKey("users.id"), nullable=True, index=True,
+    )
+    destinataire_nom = Column(String(200), nullable=True)
+    date = Column(Date, nullable=False, index=True)
+    # Montant FCFA entier.
+    montant = Column(BigInteger, nullable=False)
+    num_recu = Column(String(60), nullable=True)
+    motif = Column(Text, nullable=True)
+    # 'BROUILLON' | 'VALIDE' | 'ANNULEE'
+    statut = Column(String(20), default="BROUILLON", nullable=False, index=True)
+    modifiable_jusqu_a = Column(DateTime, nullable=False)
+    auteur_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False,
+    )
+
+
 class ComptaAudit(Base):
     """Journal d'audit des opérations comptables (Lot 2+)."""
 

@@ -112,6 +112,8 @@ const JOURNEE_AUDIT_LABELS = {
 const AUDIT_TABLE_LABELS = {
   compta_especes: 'Opérations espèces',
   compta_journees: 'Journées superviseur',
+  compta_caisse_soldes_initiaux: 'Soldes initiaux caisse',
+  compta_caisse_mouvements: 'Mouvements de caisse',
 };
 const AUDIT_ACTION_LABELS = {
   CREATE: 'Création',
@@ -254,6 +256,7 @@ export default function ComptabilitePage() {
     { id: 'transactions', label: 'Transactions UV', icon: '📋' },
     { id: 'soldes', label: 'Soldes PDV', icon: '💰' },
     { id: 'especes', label: 'Rentrées / Sorties', icon: '💵' },
+    { id: 'tresorerie', label: 'Trésorerie', icon: '🏦' },
     { id: 'inconnus', label: 'Numéros à rattacher', icon: '⚠️' },
     ...(canValidate ? [{ id: 'validation', label: 'Validation', icon: '✅' }] : []),
     { id: 'rapports', label: 'Rapports', icon: '📈' },
@@ -281,7 +284,7 @@ export default function ComptabilitePage() {
       <div className="compta-header">
         <div className="compta-header-text">
           <h1>Comptabilité</h1>
-          <p>Relevés UV des PDV — import Excel, transactions, soldes, opérations espèces et numéros à rattacher</p>
+          <p>Relevés UV des PDV — import Excel, transactions, soldes, opérations espèces, trésorerie des gestionnaires et numéros à rattacher</p>
         </div>
         <div className="compta-header-actions">
           <button
@@ -323,6 +326,7 @@ export default function ComptabilitePage() {
       {activeTab === 'transactions' && <TransactionsTab />}
       {activeTab === 'soldes' && <SoldesTab />}
       {activeTab === 'especes' && <EspecesTab />}
+      {activeTab === 'tresorerie' && <TresorerieTab />}
       {activeTab === 'inconnus' && <InconnusTab />}
       {activeTab === 'validation' && canValidate && <ValidationTab />}
       {activeTab === 'rapports' && <RapportsTab />}
@@ -3354,6 +3358,1218 @@ function EspeceHistoriqueModal({ espece, onClose }) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Onglet Trésorerie / Caisse des gestionnaires (Lot 5)
+// ─────────────────────────────────────────────────────────────────────────────
+
+const CAISSE_TYPE_LABELS = {
+  REMISE_SUPERVISEUR: 'Remise superviseur',
+  TRANSFERT_GESTIONNAIRE: 'Transfert gestionnaire',
+};
+const CAISSE_TYPE_ICONS = {
+  REMISE_SUPERVISEUR: '🤝',
+  TRANSFERT_GESTIONNAIRE: '🔄',
+};
+const CAISSE_STATUT_LABELS = {
+  BROUILLON: 'Brouillon',
+  VALIDE: 'Validé',
+  ANNULEE: 'Annulée',
+};
+
+function TresorerieTab() {
+  const { user } = useAuthStore();
+  const queryClient = useQueryClient();
+  const role = (user?.role || '').toLowerCase().replace('userrole.', '');
+  const estGestionnaire = role === 'gestionnaire';
+  const estSuperviseur = role === 'superviseur';
+  const estAdmin = role === 'admin';
+  const accesComplet = FULL_ACCESS_ROLES.includes(role);
+  const peutChoisirGestionnaire = accesComplet;
+  const peutCreerSoldeInitial = estGestionnaire
+    || ['admin', 'manager', 'rc'].includes(role);
+  const peutCreerMouvement = estGestionnaire || estSuperviseur;
+  const monNom = `${user?.prenom || ''} ${user?.nom || ''}`.trim()
+    || user?.email
+    || '';
+
+  const [gestionnaireId, setGestionnaireId] = useState('');
+  const [soldeForm, setSoldeForm] = useState({ date: todayISO(), montant: '' });
+  const [soldeEditing, setSoldeEditing] = useState(false);
+  const [soldeSaving, setSoldeSaving] = useState(false);
+  const [soldeError, setSoldeError] = useState(null);
+  const [soldeSuccess, setSoldeSuccess] = useState(null);
+  const [form, setForm] = useState({
+    type: estSuperviseur ? 'REMISE_SUPERVISEUR' : 'TRANSFERT_GESTIONNAIRE',
+    destinataire_id: '',
+    date: todayISO(),
+    montant: '',
+    num_recu: '',
+    motif: '',
+  });
+  const [apercu, setApercu] = useState(null);
+  const [editing, setEditing] = useState(null);
+  const [editingMotif, setEditingMotif] = useState('');
+  const [mvtError, setMvtError] = useState(null);
+  const [mvtSuccess, setMvtSuccess] = useState(null);
+  const [mvtSaving, setMvtSaving] = useState(false);
+  const [filters, setFilters] = useState({
+    type: '',
+    statut: '',
+    depuis: '',
+    jusquA: '',
+  });
+  const [page, setPage] = useState(0);
+  const limit = 50;
+
+  const rafraichirCaisse = () => queryClient.invalidateQueries({
+    predicate: (query) => {
+      const key = Array.isArray(query.queryKey)
+        ? query.queryKey[0]
+        : query.queryKey;
+      return typeof key === 'string' && key.startsWith('compta-caisse');
+    },
+  });
+
+  const { data: gestionnairesData, isLoading: gestionnairesLoading } = useQuery(
+    ['compta-caisse-gestionnaires'],
+    async () => {
+      const { data } = await api.get('/compta/caisse/gestionnaires');
+      return data;
+    },
+    { refetchOnWindowFocus: false },
+  );
+  const gestionnaires = Array.isArray(gestionnairesData) ? gestionnairesData : [];
+
+  useEffect(() => {
+    if (!peutChoisirGestionnaire || gestionnaireId) return;
+    if (gestionnaires.length > 0) setGestionnaireId(String(gestionnaires[0].id));
+  }, [peutChoisirGestionnaire, gestionnaires, gestionnaireId]);
+
+  const cibleParam = estGestionnaire
+    ? String(user?.id ?? '')
+    : (peutChoisirGestionnaire ? gestionnaireId : '');
+
+  const {
+    data: soldeInitialData,
+    isLoading: soldeInitialLoading,
+  } = useQuery(
+    ['compta-caisse-solde-initial', cibleParam],
+    async () => {
+      const params = {};
+      if (!estGestionnaire && cibleParam) params.gestionnaire = cibleParam;
+      const { data } = await api.get('/compta/caisse/solde-initial', { params });
+      return data;
+    },
+    {
+      enabled: !estSuperviseur
+        && (estGestionnaire || (peutChoisirGestionnaire && !!cibleParam)),
+      refetchOnWindowFocus: false,
+    },
+  );
+
+  useEffect(() => {
+    if (!soldeInitialData) {
+      setSoldeForm({ date: todayISO(), montant: '' });
+      setSoldeEditing(false);
+      return;
+    }
+    setSoldeForm({
+      date: soldeInitialData.date_reference
+        ? String(soldeInitialData.date_reference).slice(0, 10)
+        : todayISO(),
+      montant: soldeInitialData.montant !== null
+        && soldeInitialData.montant !== undefined
+        ? String(soldeInitialData.montant)
+        : '',
+    });
+    setSoldeEditing(false);
+  }, [
+    soldeInitialData?.id,
+    soldeInitialData?.existe,
+    soldeInitialData?.date_reference,
+    soldeInitialData?.montant,
+    cibleParam,
+  ]);
+
+  const { data: soldesData, isLoading: soldesLoading } = useQuery(
+    ['compta-caisse-soldes', cibleParam],
+    async () => {
+      const params = {};
+      if (!estGestionnaire && cibleParam) params.gestionnaire = cibleParam;
+      const { data } = await api.get('/compta/caisse/soldes', { params });
+      return data;
+    },
+    {
+      enabled: !estSuperviseur && (estGestionnaire || peutChoisirGestionnaire),
+      refetchOnWindowFocus: false,
+    },
+  );
+
+  useEffect(() => {
+    setPage(0);
+  }, [filters.type, filters.statut, filters.depuis, filters.jusquA, gestionnaireId]);
+
+  const {
+    data: mouvementsData,
+    isLoading,
+    isFetching,
+    error: mouvementsError,
+    refetch,
+  } = useQuery(
+    ['compta-caisse-mouvements', cibleParam, filters, page],
+    async () => {
+      const params = { skip: page * limit, limit };
+      if (!estGestionnaire && cibleParam) params.gestionnaire = cibleParam;
+      if (filters.type) params.type = filters.type;
+      if (filters.statut) params.statut = filters.statut;
+      if (filters.depuis) params.depuis = filters.depuis;
+      if (filters.jusquA) params.jusqu_a = filters.jusquA;
+      const { data } = await api.get('/compta/caisse/mouvements', { params });
+      return data;
+    },
+    { keepPreviousData: true, refetchOnWindowFocus: false },
+  );
+
+  const soldes = soldesData?.items || [];
+  const soldeItem = estGestionnaire
+    ? soldes[0]
+    : (soldes.find((s) => String(s.gestionnaire_id) === String(cibleParam)) || soldes[0]);
+  const mouvements = mouvementsData?.items || [];
+  const count = mouvementsData?.count || 0;
+  const totalPages = Math.max(1, Math.ceil(count / limit));
+  const peutSaisirSoldeCible = peutCreerSoldeInitial && (estGestionnaire || !!cibleParam);
+
+  const typesAutorises = estSuperviseur
+    ? ['REMISE_SUPERVISEUR']
+    : estGestionnaire
+      ? ['TRANSFERT_GESTIONNAIRE']
+      : (editing ? [editing.type] : []);
+  const typeDefaut = estSuperviseur ? 'REMISE_SUPERVISEUR' : 'TRANSFERT_GESTIONNAIRE';
+
+  useEffect(() => {
+    if (estSuperviseur) {
+      setForm((prev) => ({ ...prev, type: 'REMISE_SUPERVISEUR' }));
+    } else if (estGestionnaire) {
+      setForm((prev) => ({ ...prev, type: 'TRANSFERT_GESTIONNAIRE' }));
+    }
+  }, [estSuperviseur, estGestionnaire]);
+
+  const destinatairesDispos = useMemo(() => {
+    if (!estGestionnaire) return gestionnaires;
+    return gestionnaires.filter((g) => String(g.id) !== String(user?.id));
+  }, [gestionnaires, estGestionnaire, user?.id]);
+  const optionsDestinataires = [...destinatairesDispos];
+  if (
+    editing
+    && editing.destinataire_id
+    && !optionsDestinataires.some(
+      (g) => String(g.id) === String(editing.destinataire_id),
+    )
+  ) {
+    optionsDestinataires.push({
+      id: editing.destinataire_id,
+      nom_complet: editing.destinataire_nom
+        || `Gestionnaire #${editing.destinataire_id}`,
+    });
+  }
+
+  const setFormField = (key, value) => setForm((prev) => ({ ...prev, [key]: value }));
+  const setFilter = (key, value) => setFilters((prev) => ({ ...prev, [key]: value }));
+
+  const enregistrerSoldeInitial = async () => {
+    setSoldeError(null);
+    setSoldeSuccess(null);
+    if (!estGestionnaire && !cibleParam) {
+      setSoldeError('Sélectionnez un gestionnaire.');
+      return;
+    }
+    if (!soldeForm.date) {
+      setSoldeError('La date de référence est obligatoire.');
+      return;
+    }
+    const montantNum = Number(soldeForm.montant);
+    if (
+      soldeForm.montant === ''
+      || !Number.isFinite(montantNum)
+      || !Number.isInteger(montantNum)
+      || montantNum < 0
+    ) {
+      setSoldeError('Le solde initial doit être un entier FCFA supérieur ou égal à 0.');
+      return;
+    }
+    const payload = {
+      date_reference: soldeForm.date,
+      montant: montantNum,
+    };
+    if (!estGestionnaire) payload.gestionnaire_id = Number(cibleParam);
+    setSoldeSaving(true);
+    try {
+      const etaitExistant = !!soldeInitialData?.existe;
+      await api.post('/compta/caisse/solde-initial', payload);
+      setSoldeSuccess(
+        etaitExistant ? 'Solde initial modifié.' : 'Solde initial enregistré.',
+      );
+      setSoldeEditing(false);
+      await rafraichirCaisse();
+    } catch (e) {
+      setSoldeError(apiError(e));
+    } finally {
+      setSoldeSaving(false);
+    }
+  };
+
+  const annulerEditionSolde = () => {
+    setSoldeEditing(false);
+    if (soldeInitialData?.existe) {
+      setSoldeForm({
+        date: soldeInitialData.date_reference
+          ? String(soldeInitialData.date_reference).slice(0, 10)
+          : todayISO(),
+        montant: soldeInitialData.montant !== null
+          && soldeInitialData.montant !== undefined
+          ? String(soldeInitialData.montant)
+          : '',
+      });
+    }
+  };
+
+  const buildMouvementPayload = () => {
+    if (!typesAutorises.includes(form.type)) {
+      return { error: 'Type de mouvement non autorisé pour votre rôle.' };
+    }
+    if (!form.destinataire_id) {
+      return { error: 'Sélectionnez le gestionnaire bénéficiaire.' };
+    }
+    if (estGestionnaire && String(form.destinataire_id) === String(user?.id)) {
+      return { error: 'Transfert vers soi-même interdit.' };
+    }
+    if (!form.date) return { error: 'La date est obligatoire.' };
+    const montantNum = Number(form.montant);
+    if (
+      form.montant === ''
+      || !Number.isFinite(montantNum)
+      || !Number.isInteger(montantNum)
+      || montantNum <= 0
+    ) {
+      return { error: 'Le montant doit être un entier FCFA supérieur à 0.' };
+    }
+    return {
+      payload: {
+        type: form.type,
+        destinataire_id: Number(form.destinataire_id),
+        date: form.date,
+        montant: montantNum,
+        num_recu: form.num_recu.trim() || null,
+        motif: form.motif.trim() || null,
+      },
+    };
+  };
+
+  const resetMouvementForm = () => {
+    setEditing(null);
+    setEditingMotif('');
+    setApercu(null);
+    setForm({
+      type: typeDefaut,
+      destinataire_id: '',
+      date: todayISO(),
+      montant: '',
+      num_recu: '',
+      motif: '',
+    });
+  };
+
+  const handleApercu = () => {
+    const res = buildMouvementPayload();
+    if (res.error) {
+      setMvtError(res.error);
+      setMvtSuccess(null);
+      return;
+    }
+    setMvtError(null);
+    setMvtSuccess(null);
+    setApercu({ payload: res.payload, editingId: editing ? editing.id : null });
+  };
+
+  const handleConfirm = async () => {
+    if (!apercu) return;
+    setMvtSaving(true);
+    setMvtError(null);
+    setMvtSuccess(null);
+    try {
+      if (apercu.editingId) {
+        const config = editingMotif ? { params: { motif: editingMotif } } : undefined;
+        await api.patch(
+          `/compta/caisse/mouvements/${apercu.editingId}`,
+          apercu.payload,
+          config,
+        );
+        setMvtSuccess('Mouvement modifié.');
+      } else {
+        const { data: created } = await api.post('/compta/caisse/mouvements', apercu.payload);
+        try {
+          await api.post(`/compta/caisse/mouvements/${created.id}/valider`);
+          setMvtSuccess('Mouvement enregistré et validé.');
+        } catch (valErr) {
+          setMvtError(
+            `Mouvement enregistré en brouillon, mais validation impossible : ${apiError(valErr)}`,
+          );
+        }
+      }
+      resetMouvementForm();
+      await rafraichirCaisse();
+    } catch (e) {
+      setMvtError(apiError(e));
+    } finally {
+      setMvtSaving(false);
+    }
+  };
+
+  const startEdit = (it, overrideMotif = '') => {
+    setEditing(it);
+    setEditingMotif(overrideMotif || '');
+    setApercu(null);
+    setMvtError(null);
+    setMvtSuccess(null);
+    setForm({
+      type: it.type,
+      destinataire_id: it.destinataire_id ? String(it.destinataire_id) : '',
+      date: it.date ? String(it.date).slice(0, 10) : todayISO(),
+      montant: it.montant !== null && it.montant !== undefined
+        ? String(it.montant)
+        : '',
+      num_recu: it.num_recu || '',
+      motif: it.motif || '',
+    });
+    if (typeof window !== 'undefined' && window.scrollTo) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  const demanderMotifOverride = (it, actionLabel) => {
+    const delaiDepasse = !it.modifiable && it.statut !== 'ANNULEE';
+    if (!delaiDepasse && it.statut !== 'VALIDE') return '';
+    const motif = window.prompt(
+      `Motif administrateur pour ${actionLabel} ce mouvement :`,
+    );
+    if (motif === null) return null;
+    if (!motif.trim()) {
+      window.alert('Le motif administrateur est obligatoire.');
+      return null;
+    }
+    return motif.trim();
+  };
+
+  const handleModifierClick = (it) => {
+    if (!(String(it.auteur_id) === String(user?.id) || accesComplet)) return;
+    if (it.statut === 'ANNULEE') return;
+    if (!it.modifiable && !estAdmin) return;
+    let override = '';
+    if (estAdmin) {
+      const motif = demanderMotifOverride(it, 'modifier');
+      if (motif === null) return;
+      override = motif;
+    }
+    startEdit(it, override);
+  };
+
+  const annulerOperation = async (it) => {
+    if (!(String(it.auteur_id) === String(user?.id) || accesComplet)) return;
+    if (it.statut === 'ANNULEE') return;
+    if (!it.modifiable && !estAdmin) return;
+    let override = '';
+    if (estAdmin) {
+      const motif = demanderMotifOverride(it, 'annuler');
+      if (motif === null) return;
+      override = motif;
+    }
+    const ok = window.confirm(
+      `Annuler le mouvement du ${fmtDateJour(it.date)} (${fmtMontant(it.montant)} FCFA) ?`,
+    );
+    if (!ok) return;
+    setMvtError(null);
+    setMvtSuccess(null);
+    try {
+      await api.delete(
+        `/compta/caisse/mouvements/${it.id}`,
+        override ? { params: { motif: override } } : undefined,
+      );
+      setMvtSuccess('Mouvement annulé.');
+      if (editing && editing.id === it.id) resetMouvementForm();
+      await rafraichirCaisse();
+    } catch (e) {
+      setMvtError(apiError(e));
+    }
+  };
+
+  const validerOperation = async (it) => {
+    setMvtError(null);
+    setMvtSuccess(null);
+    try {
+      await api.post(`/compta/caisse/mouvements/${it.id}/valider`);
+      setMvtSuccess('Mouvement validé.');
+      await rafraichirCaisse();
+    } catch (e) {
+      setMvtError(apiError(e));
+    }
+  };
+
+  const soldeInitialForm = (
+    <div className="compta-caisse-solde-form">
+      <div className="compta-form-grid">
+        <div className="field">
+          <label htmlFor="compta-caisse-solde-date">Date de référence</label>
+          <input
+            id="compta-caisse-solde-date"
+            type="date"
+            value={soldeForm.date}
+            onChange={(e) => setSoldeForm((prev) => ({ ...prev, date: e.target.value }))}
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="compta-caisse-solde-montant">Montant (FCFA entier)</label>
+          <input
+            id="compta-caisse-solde-montant"
+            type="number"
+            min="0"
+            step="1"
+            inputMode="numeric"
+            value={soldeForm.montant}
+            onChange={(e) => setSoldeForm((prev) => ({ ...prev, montant: e.target.value }))}
+            placeholder="Ex. 200000"
+          />
+        </div>
+      </div>
+      <div className="compta-actions">
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={enregistrerSoldeInitial}
+          disabled={soldeSaving}
+        >
+          {soldeSaving
+            ? 'Enregistrement…'
+            : soldeInitialData?.existe
+              ? 'Enregistrer la modification'
+              : 'Enregistrer le solde initial'}
+        </button>
+        {soldeEditing && (
+          <button
+            type="button"
+            className="btn compta-btn-secondary"
+            onClick={annulerEditionSolde}
+            disabled={soldeSaving}
+          >
+            Annuler
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
+  const emetteurApercu = apercu?.editingId && editing
+    ? editing.emetteur_nom
+    : monNom;
+  const destinataireApercu = apercu
+    ? (
+      optionsDestinataires.find(
+        (g) => String(g.id) === String(apercu.payload.destinataire_id),
+      )?.nom_complet
+      || (editing && String(editing.destinataire_id) === String(apercu.payload.destinataire_id)
+        ? editing.destinataire_nom
+        : `Gestionnaire #${apercu.payload.destinataire_id}`)
+    )
+    : '';
+
+  return (
+    <>
+      <Legende
+        onglet="tresorerie"
+        titre="Comprendre la trésorerie / caisse des gestionnaires"
+        texte="Chaque gestionnaire dispose d'une caisse en espèces. Le solde de caisse = solde initial + remises reçues + transferts reçus − transferts envoyés (seuls les mouvements VALIDE comptent). Les remises d'un superviseur et les transferts entre gestionnaires s'appliquent automatiquement dès validation, sans acceptation du destinataire."
+        puces={[
+          'Remise superviseur : un superviseur remet de l’argent à un gestionnaire (+ caisse du gestionnaire).',
+          'Transfert gestionnaire : un gestionnaire envoie de l’argent à un autre gestionnaire (− caisse émetteur, + caisse destinataire).',
+          'Aperçu obligatoire avant validation ; modification / annulation possibles pendant 7 jours (override admin tracé par un motif).',
+        ]}
+      />
+
+      {peutChoisirGestionnaire && (
+        <div className="compta-card compta-caisse-selector-card">
+          <div className="compta-head-row">
+            <div>
+              <h2 className="compta-card-title">Caisse à consulter</h2>
+              <p className="compta-hint compta-card-sub">
+                Sélectionnez un gestionnaire pour voir sa caisse (KPI et mouvements).
+              </p>
+            </div>
+          </div>
+          <div className="compta-field compta-caisse-selector-field">
+            <label htmlFor="compta-caisse-gestionnaire">Gestionnaire</label>
+            <div className="compta-select-wrap">
+              <select
+                id="compta-caisse-gestionnaire"
+                className="compta-select"
+                value={gestionnaireId}
+                onChange={(e) => setGestionnaireId(e.target.value)}
+                disabled={gestionnairesLoading}
+              >
+                <option value="">
+                  {gestionnairesLoading
+                    ? 'Chargement des gestionnaires…'
+                    : '— Choisir un gestionnaire —'}
+                </option>
+                {gestionnaires.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.nom_complet || g.email}
+                  </option>
+                ))}
+              </select>
+              <span className="compta-select-chevron" aria-hidden="true" />
+            </div>
+            {!gestionnairesLoading && gestionnaires.length === 0 && (
+              <span className="compta-hint">Aucun gestionnaire actif disponible.</span>
+            )}
+          </div>
+        </div>
+      )}
+
+      {!estSuperviseur && (
+        <>
+          <div className="compta-card compta-caisse-solde-card">
+            <div className="compta-head-row">
+              <div>
+                <h2 className="compta-card-title">Solde initial de la caisse</h2>
+                <p className="compta-hint compta-card-sub">
+                  Saisi une seule fois au démarrage avec une date précise. Modifiable
+                  uniquement par l’administrateur (action tracée).
+                </p>
+              </div>
+              {soldeInitialData?.existe && estAdmin && !soldeEditing && (
+                <button
+                  type="button"
+                  className="btn compta-btn-secondary btn-sm"
+                  onClick={() => setSoldeEditing(true)}
+                >
+                  Modifier
+                </button>
+              )}
+            </div>
+            {soldeError && (
+              <div className="compta-error">
+                <span className="compta-alert-icon" aria-hidden="true">⚠️</span>
+                <span>{soldeError}</span>
+              </div>
+            )}
+            {soldeSuccess && (
+              <div className="compta-success">
+                <span className="compta-alert-icon" aria-hidden="true">✅</span>
+                <span>{soldeSuccess}</span>
+              </div>
+            )}
+            {soldeInitialLoading ? (
+              <ComptaState
+                type="loading"
+                title="Chargement du solde initial…"
+                message="Récupération du solde initial de la caisse."
+              />
+            ) : soldeInitialData?.existe ? (
+              soldeEditing ? soldeInitialForm : (
+                <div className="compta-caisse-solde-display">
+                  <div className="compta-caisse-solde-meta">
+                    <span className="compta-caisse-label">Date de référence</span>
+                    <strong>{fmtDateJour(soldeInitialData.date_reference)}</strong>
+                  </div>
+                  <div className="compta-caisse-solde-montant">
+                    <span className="compta-caisse-label">Montant</span>
+                    <Montant valeur={soldeInitialData.montant} />
+                  </div>
+                </div>
+              )
+            ) : peutSaisirSoldeCible ? (
+              soldeInitialForm
+            ) : (
+              <p className="compta-hint">
+                {cibleParam
+                  ? 'Aucun solde initial enregistré pour ce gestionnaire.'
+                  : 'Sélectionnez un gestionnaire pour consulter ou saisir son solde initial.'}
+              </p>
+            )}
+          </div>
+
+          <div className="compta-grid compta-kpi-grid compta-caisse-kpi-grid">
+            <div className="compta-caisse-kpi-solde">
+              <Stat
+                label="Solde de caisse"
+                value={<Montant valeur={soldeItem?.solde_caisse ?? 0} />}
+                tone={(soldeItem?.solde_caisse ?? 0) < 0 ? 'rouge' : 'orange'}
+                sub={soldeItem?.gestionnaire_nom || '—'}
+                icon="🏦"
+              />
+            </div>
+            <Stat
+              label="Solde initial"
+              value={<Montant valeur={soldeItem?.solde_initial ?? 0} />}
+              sub={soldeItem?.date_reference
+                ? `au ${fmtDateJour(soldeItem.date_reference)}`
+                : 'non saisi'}
+              icon="🧾"
+            />
+            <Stat
+              label="Remises reçues"
+              value={<Montant valeur={soldeItem?.total_remises ?? 0} />}
+              tone="vert"
+              icon="🤝"
+            />
+            <Stat
+              label="Transferts reçus"
+              value={<Montant valeur={soldeItem?.total_transferts_recus ?? 0} />}
+              tone="vert"
+              icon="📥"
+            />
+            <Stat
+              label="Transferts envoyés"
+              value={<Montant valeur={soldeItem?.total_transferts_envoyes ?? 0} />}
+              tone="rouge"
+              icon="📤"
+            />
+          </div>
+          {soldesLoading && (
+            <div className="compta-hint" style={{ marginTop: -6, marginBottom: 12 }}>
+              Mise à jour des soldes…
+            </div>
+          )}
+        </>
+      )}
+
+      {estSuperviseur && (
+        <p className="compta-hint">
+          Vous voyez uniquement vos propres remises aux gestionnaires.
+        </p>
+      )}
+
+      {(peutCreerMouvement || editing) && (
+        <div className="compta-card compta-espece-form-card compta-caisse-form-card">
+          <div className="compta-head-row">
+            <div>
+              <h2 className="compta-card-title">
+                {editing
+                  ? `Modifier le mouvement #${editing.id}`
+                  : 'Nouveau mouvement de caisse'}
+              </h2>
+              <p className="compta-hint compta-card-sub">
+                {estSuperviseur
+                  ? 'Remise d’un superviseur à un gestionnaire. Application automatique dès validation.'
+                  : estGestionnaire
+                    ? 'Transfert d’un gestionnaire à un autre. Application automatique dès validation.'
+                    : 'Modification d’un mouvement existant (override administrateur tracé).'}
+              </p>
+            </div>
+            {editing && (
+              <button
+                type="button"
+                className="btn compta-btn-secondary btn-sm"
+                onClick={() => resetMouvementForm()}
+              >
+                Annuler la modification
+              </button>
+            )}
+          </div>
+
+          {mvtError && (
+            <div className="compta-error">
+              <span className="compta-alert-icon" aria-hidden="true">⚠️</span>
+              <span>{mvtError}</span>
+            </div>
+          )}
+          {mvtSuccess && (
+            <div className="compta-success">
+              <span className="compta-alert-icon" aria-hidden="true">✅</span>
+              <span>{mvtSuccess}</span>
+            </div>
+          )}
+
+          {apercu ? (
+            <div className="compta-receipt">
+              <div className="compta-receipt-head">
+                <div>
+                  <span className="compta-receipt-eyebrow">Aperçu du mouvement</span>
+                  <h3 className="compta-receipt-title">
+                    {apercu.editingId
+                      ? `Modification du mouvement #${apercu.editingId}`
+                      : 'Nouveau mouvement de caisse'}
+                  </h3>
+                </div>
+                <span
+                  className={`compta-receipt-type ${
+                    apercu.payload.type === 'REMISE_SUPERVISEUR'
+                      ? 'is-remise'
+                      : 'is-transfert'
+                  }`}
+                >
+                  {CAISSE_TYPE_LABELS[apercu.payload.type] || apercu.payload.type}
+                </span>
+              </div>
+              <div className="compta-receipt-amount">
+                <Montant valeur={apercu.payload.montant} />
+              </div>
+              <dl className="compta-receipt-rows">
+                <div className="compta-receipt-row">
+                  <dt>Émetteur</dt>
+                  <dd>{emetteurApercu || '—'}</dd>
+                </div>
+                <div className="compta-receipt-row">
+                  <dt>Bénéficiaire</dt>
+                  <dd>{destinataireApercu || '—'}</dd>
+                </div>
+                <div className="compta-receipt-row">
+                  <dt>Date</dt>
+                  <dd>{fmtDateJour(apercu.payload.date)}</dd>
+                </div>
+                <div className="compta-receipt-row">
+                  <dt>N° de reçu</dt>
+                  <dd>{apercu.payload.num_recu || '—'}</dd>
+                </div>
+                <div className="compta-receipt-row">
+                  <dt>Motif</dt>
+                  <dd>{apercu.payload.motif || '—'}</dd>
+                </div>
+              </dl>
+              <div className="compta-receipt-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary compta-btn-confirm"
+                  onClick={handleConfirm}
+                  disabled={mvtSaving}
+                >
+                  {mvtSaving
+                    ? 'Enregistrement…'
+                    : apercu.editingId
+                      ? 'Confirmer la modification'
+                      : 'Confirmer et valider'}
+                </button>
+                <button
+                  type="button"
+                  className="btn compta-btn-secondary"
+                  onClick={() => setApercu(null)}
+                  disabled={mvtSaving}
+                >
+                  Modifier
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="compta-espece-form-grid">
+                <div className="compta-field compta-span-2">
+                  <label>Type de mouvement</label>
+                  <div
+                    className="compta-segmented compta-segmented-type"
+                    role="group"
+                    aria-label="Type de mouvement de caisse"
+                  >
+                    {['REMISE_SUPERVISEUR', 'TRANSFERT_GESTIONNAIRE'].map((t) => {
+                      const autorise = typesAutorises.includes(t);
+                      const active = form.type === t;
+                      return (
+                        <button
+                          key={t}
+                          type="button"
+                          disabled={!autorise}
+                          className={`compta-seg-btn ${
+                            t === 'REMISE_SUPERVISEUR'
+                              ? 'compta-caisse-seg-remise'
+                              : 'compta-caisse-seg-transfert'
+                          }${active ? ' is-active' : ''}`}
+                          aria-pressed={active}
+                          onClick={() => autorise && setFormField('type', t)}
+                          title={!autorise ? 'Non autorisé pour votre rôle' : undefined}
+                        >
+                          <span className="compta-seg-icon" aria-hidden="true">
+                            {CAISSE_TYPE_ICONS[t]}
+                          </span>
+                          <span className="compta-seg-label">{CAISSE_TYPE_LABELS[t]}</span>
+                          <span className="compta-seg-sub">
+                            {t === 'REMISE_SUPERVISEUR'
+                              ? 'Superviseur → gestionnaire'
+                              : 'Gestionnaire → gestionnaire'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="compta-field compta-span-2">
+                  <label htmlFor="compta-caisse-destinataire">
+                    Bénéficiaire (gestionnaire)
+                  </label>
+                  <div className="compta-select-wrap">
+                    <select
+                      id="compta-caisse-destinataire"
+                      className="compta-select"
+                      value={form.destinataire_id}
+                      onChange={(e) => setFormField('destinataire_id', e.target.value)}
+                    >
+                      <option value="">— Choisir un gestionnaire —</option>
+                      {optionsDestinataires.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.nom_complet || g.email}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="compta-select-chevron" aria-hidden="true" />
+                  </div>
+                  {estGestionnaire
+                    && !gestionnairesLoading
+                    && destinatairesDispos.length === 0 && (
+                      <span className="compta-field-note">
+                        Aucun autre gestionnaire actif n’est disponible.
+                      </span>
+                    )}
+                </div>
+
+                <div className="compta-field">
+                  <label htmlFor="compta-caisse-date">Date</label>
+                  <input
+                    id="compta-caisse-date"
+                    type="date"
+                    className="compta-input compta-input-date"
+                    value={form.date}
+                    onChange={(e) => setFormField('date', e.target.value)}
+                  />
+                </div>
+
+                <div className="compta-field">
+                  <label htmlFor="compta-caisse-montant">Montant (FCFA entier)</label>
+                  <div className="compta-amount-wrap">
+                    <input
+                      id="compta-caisse-montant"
+                      type="number"
+                      min="1"
+                      step="1"
+                      inputMode="numeric"
+                      className="compta-input compta-input-amount"
+                      value={form.montant}
+                      onChange={(e) => setFormField('montant', e.target.value)}
+                      placeholder="Ex. 150000"
+                    />
+                    <span className="compta-amount-suffix" aria-hidden="true">FCFA</span>
+                  </div>
+                </div>
+
+                <div className="compta-field">
+                  <label htmlFor="compta-caisse-recu">N° de reçu (optionnel)</label>
+                  <input
+                    id="compta-caisse-recu"
+                    type="text"
+                    className="compta-input"
+                    value={form.num_recu}
+                    onChange={(e) => setFormField('num_recu', e.target.value)}
+                    placeholder="Ex. REC-2025-001"
+                  />
+                </div>
+
+                <div className="compta-field">
+                  <label htmlFor="compta-caisse-motif">Motif (optionnel)</label>
+                  <input
+                    id="compta-caisse-motif"
+                    type="text"
+                    className="compta-input"
+                    value={form.motif}
+                    onChange={(e) => setFormField('motif', e.target.value)}
+                    placeholder="Ex. Remise de fin de semaine"
+                  />
+                </div>
+              </div>
+
+              <div className="compta-actions compta-espece-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary compta-btn-confirm"
+                  onClick={handleApercu}
+                >
+                  Aperçu
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      <div className="compta-card compta-espece-list-card">
+        <div className="compta-head-row">
+          <div>
+            <h2 className="compta-card-title">Mouvements de caisse</h2>
+            <p className="compta-hint compta-card-sub">
+              {estSuperviseur
+                ? 'Vos remises aux gestionnaires, triées par date décroissante.'
+                : 'Triés par date décroissante. Le solde ne compte que les mouvements validés.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => refetch()}
+            disabled={isFetching}
+          >
+            {isFetching ? 'Actualisation…' : '🔄 Actualiser'}
+          </button>
+        </div>
+
+        {mvtError && !(peutCreerMouvement || editing) && (
+          <div className="compta-error">
+            <span className="compta-alert-icon" aria-hidden="true">⚠️</span>
+            <span>{mvtError}</span>
+          </div>
+        )}
+        {mvtSuccess && !(peutCreerMouvement || editing) && (
+          <div className="compta-success">
+            <span className="compta-alert-icon" aria-hidden="true">✅</span>
+            <span>{mvtSuccess}</span>
+          </div>
+        )}
+
+        {!estSuperviseur && (
+          <div className="compta-totaux compta-caisse-totaux">
+            <div className="compta-total compta-total-rentree">
+              <span className="compta-total-label">Remises reçues</span>
+              <span className="compta-total-value">
+                <Montant valeur={soldeItem?.total_remises ?? 0} />
+              </span>
+            </div>
+            <div className="compta-total compta-total-rentree">
+              <span className="compta-total-label">Transferts reçus</span>
+              <span className="compta-total-value">
+                <Montant valeur={soldeItem?.total_transferts_recus ?? 0} />
+              </span>
+            </div>
+            <div className="compta-total compta-total-sortie">
+              <span className="compta-total-label">Transferts envoyés</span>
+              <span className="compta-total-value">
+                <Montant valeur={soldeItem?.total_transferts_envoyes ?? 0} />
+              </span>
+            </div>
+          </div>
+        )}
+
+        <div className="compta-filter-bar compta-espece-filter-bar">
+          {!estSuperviseur && (
+            <div className="compta-field compta-field-sm">
+              <label htmlFor="compta-caisse-filter-type">Type</label>
+              <div className="compta-select-wrap">
+                <select
+                  id="compta-caisse-filter-type"
+                  className="compta-select"
+                  value={filters.type}
+                  onChange={(e) => setFilter('type', e.target.value)}
+                >
+                  <option value="">Tous</option>
+                  <option value="REMISE_SUPERVISEUR">Remises superviseur</option>
+                  <option value="TRANSFERT_GESTIONNAIRE">Transferts gestionnaire</option>
+                </select>
+                <span className="compta-select-chevron" aria-hidden="true" />
+              </div>
+            </div>
+          )}
+          <div className="compta-field compta-field-sm">
+            <label htmlFor="compta-caisse-filter-statut">Statut</label>
+            <div className="compta-select-wrap">
+              <select
+                id="compta-caisse-filter-statut"
+                className="compta-select"
+                value={filters.statut}
+                onChange={(e) => setFilter('statut', e.target.value)}
+              >
+                <option value="">Tous</option>
+                <option value="BROUILLON">Brouillon</option>
+                <option value="VALIDE">Validé</option>
+                <option value="ANNULEE">Annulée</option>
+              </select>
+              <span className="compta-select-chevron" aria-hidden="true" />
+            </div>
+          </div>
+          <div className="compta-field compta-field-date">
+            <label htmlFor="compta-caisse-filter-depuis">Depuis</label>
+            <input
+              id="compta-caisse-filter-depuis"
+              type="date"
+              className="compta-input compta-input-date"
+              value={filters.depuis}
+              onChange={(e) => setFilter('depuis', e.target.value)}
+            />
+          </div>
+          <div className="compta-field compta-field-date">
+            <label htmlFor="compta-caisse-filter-jusqua">Jusqu’à</label>
+            <input
+              id="compta-caisse-filter-jusqua"
+              type="date"
+              className="compta-input compta-input-date"
+              value={filters.jusquA}
+              onChange={(e) => setFilter('jusquA', e.target.value)}
+            />
+          </div>
+        </div>
+
+        {mouvementsError && (
+          <ComptaState
+            type="error"
+            title="Impossible de charger les mouvements de caisse"
+            message={apiError(mouvementsError)}
+            onRetry={() => refetch()}
+          />
+        )}
+
+        {isLoading ? (
+          <ComptaState
+            type="loading"
+            title="Chargement des mouvements…"
+            message="Récupération des mouvements de caisse."
+          />
+        ) : mouvements.length === 0 ? (
+          <ComptaState
+            type="empty"
+            icon="🏦"
+            title="Aucun mouvement de caisse"
+            message="Aucun mouvement ne correspond à ces filtres."
+            onRetry={() => refetch()}
+          />
+        ) : (
+          <div className="compta-op-list">
+            {mouvements.map((it) => {
+              const peutAgir = String(it.auteur_id) === String(user?.id)
+                || accesComplet;
+              const actionPossible = peutAgir
+                && it.statut !== 'ANNULEE'
+                && (it.modifiable || estAdmin);
+              const delaiTexte = it.statut === 'ANNULEE'
+                ? 'Annulé'
+                : it.modifiable_encore_jours > 0
+                  ? `modifiable encore ${it.modifiable_encore_jours} j`
+                  : 'Verrouillé';
+              return (
+                <article
+                  key={it.id}
+                  className={`compta-op-card compta-caisse-op-card${
+                    it.statut === 'ANNULEE' ? ' is-cancelled' : ''
+                  }`}
+                >
+                  <div className="compta-op-main">
+                    <div className="compta-op-pdv">
+                      <span
+                        className={`compta-badge ${
+                          it.type === 'REMISE_SUPERVISEUR'
+                            ? 'compta-badge-vert'
+                            : 'compta-badge-orange'
+                        }`}
+                      >
+                        <span aria-hidden="true">
+                          {CAISSE_TYPE_ICONS[it.type] || '💸'}
+                        </span>{' '}
+                        {CAISSE_TYPE_LABELS[it.type] || it.type}
+                      </span>
+                      <span className="compta-op-pdvnom">
+                        {it.emetteur_nom || '—'} → {it.destinataire_nom || '—'}
+                      </span>
+                    </div>
+                    <div className="compta-op-amounts">
+                      <strong className="compta-op-montant">
+                        {fmtMontant(it.montant)}{' '}
+                        <span className="compta-op-devise">FCFA</span>
+                      </strong>
+                    </div>
+                  </div>
+                  <div className="compta-op-meta">
+                    <span className="compta-op-date">
+                      <span aria-hidden="true">🗓️</span> {fmtDateJour(it.date)}
+                    </span>
+                    <span className="compta-op-extra">
+                      N° reçu : {it.num_recu || '—'}
+                    </span>
+                    {it.motif ? (
+                      <span className="compta-op-extra compta-caisse-motif">
+                        Motif : {it.motif}
+                      </span>
+                    ) : null}
+                    <span className={`compta-badge ${statutBadgeClass(it.statut)}`}>
+                      {CAISSE_STATUT_LABELS[it.statut] || it.statut}
+                    </span>
+                    <span
+                      className={`compta-op-delai ${
+                        it.modifiable ? 'is-modifiable' : 'is-locked'
+                      }`}
+                    >
+                      {delaiTexte}
+                    </span>
+                    {it.auteur_nom && (
+                      <span className="compta-op-extra">👤 {it.auteur_nom}</span>
+                    )}
+                  </div>
+                  <div className="compta-op-actions">
+                    {it.statut === 'BROUILLON' && peutAgir && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => validerOperation(it)}
+                      >
+                        Valider
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn compta-btn-secondary btn-sm"
+                      onClick={() => handleModifierClick(it)}
+                      disabled={!actionPossible}
+                      title={!actionPossible ? 'Verrouillé' : undefined}
+                    >
+                      Modifier
+                    </button>
+                    <button
+                      type="button"
+                      className="btn compta-btn-danger btn-sm"
+                      onClick={() => annulerOperation(it)}
+                      disabled={!actionPossible}
+                      title={!actionPossible ? 'Verrouillé' : undefined}
+                    >
+                      Annuler
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="compta-pagination compta-pagination-modern">
+          {isFetching && !isLoading && (
+            <span className="compta-pagination-updating">Mise à jour…</span>
+          )}
+          <span className="compta-pagination-count">{count} mouvement(s)</span>
+          <span className="compta-pagination-pages">
+            Page {page + 1} / {totalPages}
+          </span>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm compta-pagination-btn"
+            onClick={() => setPage((p) => Math.max(0, p - 1))}
+            disabled={page <= 0}
+          >
+            ← Précédent
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm compta-pagination-btn"
+            onClick={() => setPage((p) => p + 1)}
+            disabled={page + 1 >= totalPages}
+          >
+            Suivant →
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Onglet Validation (Lot 3) — journées superviseurs
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -5026,6 +6242,8 @@ function AuditTab() {
             <option value="">Toutes</option>
             <option value="compta_especes">Opérations espèces</option>
             <option value="compta_journees">Journées superviseur</option>
+            <option value="compta_caisse_soldes_initiaux">Soldes initiaux caisse</option>
+            <option value="compta_caisse_mouvements">Mouvements de caisse</option>
           </select>
         </div>
         <div className="field">

@@ -18,6 +18,7 @@ import openpyxl
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -26,6 +27,8 @@ from app.models.user import User
 from app.models.pdv import PDV
 from app.models.comptabilite import (
     ComptaAudit,
+    ComptaCaisseMouvement,
+    ComptaCaisseSoldeInitial,
     ComptaEspece,
     ComptaImport,
     ComptaJournee,
@@ -4703,3 +4706,1094 @@ def imports_en_retard(
         })
     items.sort(key=lambda it: _norm_name(it["nom"]))
     return items
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Lot 5 — Trésorerie / caisse des gestionnaires
+# ─────────────────────────────────────────────────────────────────────────────
+
+CAISSE_MOUVEMENT_TYPES = ("REMISE_SUPERVISEUR", "TRANSFERT_GESTIONNAIRE")
+CAISSE_MOUVEMENT_STATUTS = ("BROUILLON", "VALIDE", "ANNULEE")
+CAISSE_AUDIT_TABLE_SOLDE = "compta_caisse_soldes_initiaux"
+CAISSE_AUDIT_TABLE_MOUVEMENT = "compta_caisse_mouvements"
+CAISSE_DELAI_JOURS = 7
+
+
+def _nom_caisse(user: Optional[User]) -> str:
+    """Nom affiché / stocké d'un gestionnaire (jamais vide)."""
+    if user is None:
+        return ""
+    return _user_full_name(user) or user.email or f"Gestionnaire #{user.id}"
+
+
+def _valider_montant_caisse(montant, *, positif: bool = True) -> int:
+    """Valide et convertit un montant FCFA entier."""
+    if isinstance(montant, bool) or montant is None:
+        raise HTTPException(status_code=400, detail="montant invalide")
+    if isinstance(montant, float) and not montant.is_integer():
+        raise HTTPException(
+            status_code=400, detail="Le montant doit être un entier (FCFA)",
+        )
+    try:
+        valeur = int(montant)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="montant invalide")
+    if positif and valeur <= 0:
+        raise HTTPException(
+            status_code=400, detail="Le montant doit être supérieur à 0",
+        )
+    if not positif and valeur < 0:
+        raise HTTPException(
+            status_code=400, detail="Le montant doit être supérieur ou égal à 0",
+        )
+    return valeur
+
+
+def _texte_optionnel_caisse(value, max_len: Optional[int] = None) -> Optional[str]:
+    if value is None:
+        return None
+    texte = str(value).strip()
+    if not texte:
+        return None
+    return texte[:max_len] if max_len else texte
+
+
+def _resolve_caisse_gestionnaire(
+    db: Session, identifiant, active_only: bool = True,
+) -> Optional[User]:
+    """Résout un gestionnaire par id ou par nom (variantes tolérées)."""
+    if identifiant is None:
+        return None
+    raw = str(identifiant).strip()
+    if not raw:
+        return None
+    query = db.query(User)
+    if active_only:
+        query = query.filter(User.is_active.is_(True))
+    if raw.isdigit():
+        candidat = query.filter(User.id == int(raw)).first()
+        if candidat is not None and _role(candidat) == "gestionnaire":
+            return candidat
+    candidats = [
+        u for u in query.all() if _role(u) == "gestionnaire"
+    ]
+    for u in candidats:
+        if _same_name(_nom_caisse(u), raw):
+            return u
+        if u.email and u.email.lower() == raw.lower():
+            return u
+    return None
+
+
+def _param_designe_gestionnaire(identifiant, gestionnaire: User) -> bool:
+    """Vrai si le paramètre absent/vide ou désigne bien ce gestionnaire."""
+    if identifiant is None:
+        return True
+    raw = str(identifiant).strip()
+    if not raw:
+        return True
+    if raw.isdigit():
+        return int(raw) == int(gestionnaire.id)
+    if _same_name(raw, _nom_caisse(gestionnaire)):
+        return True
+    return bool(
+        gestionnaire.email and gestionnaire.email.lower() == raw.lower()
+    )
+
+
+def _solde_initial_pour(
+    db: Session, gestionnaire: User,
+) -> Optional[ComptaCaisseSoldeInitial]:
+    """Dernier solde initial enregistré pour un gestionnaire."""
+    nom = _nom_caisse(gestionnaire)
+    return (
+        db.query(ComptaCaisseSoldeInitial)
+        .filter(or_(
+            ComptaCaisseSoldeInitial.gestionnaire_id == gestionnaire.id,
+            _name_eq(ComptaCaisseSoldeInitial.gestionnaire_nom, nom),
+        ))
+        .order_by(
+            ComptaCaisseSoldeInitial.date_reference.desc(),
+            ComptaCaisseSoldeInitial.id.desc(),
+        )
+        .first()
+    )
+
+
+def _solde_initial_snapshot(row: ComptaCaisseSoldeInitial) -> dict:
+    return {
+        "id": row.id,
+        "gestionnaire_id": row.gestionnaire_id,
+        "gestionnaire_nom": row.gestionnaire_nom,
+        "date_reference": _iso(row.date_reference),
+        "montant": int(row.montant or 0),
+        "created_by": row.created_by,
+        "created_at": _iso(row.created_at),
+        "updated_at": _iso(row.updated_at),
+    }
+
+
+def _solde_initial_item(
+    row: Optional[ComptaCaisseSoldeInitial], gestionnaire: Optional[User],
+) -> dict:
+    if row is None:
+        return {
+            "id": None,
+            "gestionnaire_id": gestionnaire.id if gestionnaire else None,
+            "gestionnaire_nom": _nom_caisse(gestionnaire) if gestionnaire else None,
+            "date_reference": None,
+            "montant": None,
+            "existe": False,
+        }
+    item = _solde_initial_snapshot(row)
+    item["existe"] = True
+    return item
+
+
+def _mouvement_snapshot(mouvement: ComptaCaisseMouvement) -> dict:
+    return {
+        "id": mouvement.id,
+        "type": mouvement.type,
+        "emetteur_id": mouvement.emetteur_id,
+        "emetteur_nom": mouvement.emetteur_nom,
+        "emetteur_role": mouvement.emetteur_role,
+        "destinataire_id": mouvement.destinataire_id,
+        "destinataire_nom": mouvement.destinataire_nom,
+        "date": _iso(mouvement.date),
+        "montant": int(mouvement.montant or 0),
+        "num_recu": mouvement.num_recu,
+        "motif": mouvement.motif,
+        "statut": mouvement.statut,
+        "modifiable_jusqu_a": _iso(mouvement.modifiable_jusqu_a),
+        "auteur_id": mouvement.auteur_id,
+        "created_at": _iso(mouvement.created_at),
+        "updated_at": _iso(mouvement.updated_at),
+    }
+
+
+def _mouvement_item(
+    mouvement: ComptaCaisseMouvement,
+    now: Optional[datetime] = None,
+    auteur_nom: Optional[str] = None,
+) -> dict:
+    now = now or datetime.utcnow()
+    until = _naive(mouvement.modifiable_jusqu_a)
+    reste_secondes = (until - now).total_seconds() if until is not None else 0
+    encore_jours = (
+        int(math.ceil(reste_secondes / 86400.0)) if reste_secondes > 0 else 0
+    )
+    item = _mouvement_snapshot(mouvement)
+    item.update({
+        "auteur_nom": auteur_nom,
+        "modifiable_encore_jours": encore_jours,
+        "modifiable": bool(
+            mouvement.statut != "ANNULEE"
+            and until is not None
+            and now <= until
+        ),
+    })
+    return item
+
+
+def _ajouter_audit_caisse(
+    db: Session,
+    table_nom: str,
+    enregistrement_id: int,
+    action: str,
+    auteur_id: Optional[int],
+    ancienne,
+    nouvelle,
+) -> None:
+    db.add(ComptaAudit(
+        table_nom=table_nom,
+        enregistrement_id=enregistrement_id,
+        action=action,
+        ancienne_valeur=ancienne,
+        nouvelle_valeur=nouvelle,
+        auteur_id=auteur_id,
+        created_at=datetime.utcnow(),
+    ))
+
+
+def _ajouter_audit_override_caisse(
+    db: Session,
+    mouvement: ComptaCaisseMouvement,
+    operation: str,
+    motif: str,
+    user: User,
+    now: datetime,
+    ancienne=None,
+) -> None:
+    db.add(ComptaAudit(
+        table_nom=CAISSE_AUDIT_TABLE_MOUVEMENT,
+        enregistrement_id=mouvement.id,
+        action="ADMIN_OVERRIDE",
+        ancienne_valeur=ancienne,
+        nouvelle_valeur={
+            "operation": operation,
+            "motif": motif,
+            "mouvement_id": mouvement.id,
+        },
+        auteur_id=user.id,
+        created_at=now,
+    ))
+
+
+def _auteur_mouvement(db: Session, mouvement: ComptaCaisseMouvement) -> Optional[str]:
+    if mouvement.auteur_id is None:
+        return None
+    auteur = db.query(User).filter(User.id == mouvement.auteur_id).first()
+    return _display_user(auteur)
+
+
+def _exiger_auteur_ou_admin(
+    mouvement: ComptaCaisseMouvement, user: User, role: str,
+) -> None:
+    if role in FULL_ACCESS_ROLES or mouvement.auteur_id == user.id:
+        return
+    raise HTTPException(
+        status_code=403,
+        detail=(
+            "Action réservée à l'auteur du mouvement ou à un administrateur "
+            "de son périmètre"
+        ),
+    )
+
+
+def _dernier_validateur_id(db: Session, mouvement_id: int) -> Optional[int]:
+    row = (
+        db.query(ComptaAudit.auteur_id)
+        .filter(
+            ComptaAudit.table_nom == CAISSE_AUDIT_TABLE_MOUVEMENT,
+            ComptaAudit.enregistrement_id == mouvement_id,
+            ComptaAudit.action == "VALIDATE",
+        )
+        .order_by(ComptaAudit.id.desc())
+        .first()
+    )
+    if row is None or row[0] is None:
+        return None
+    return int(row[0])
+
+
+def _mouvement_valide_par_tiers(
+    db: Session, mouvement: ComptaCaisseMouvement, user: User,
+) -> bool:
+    if mouvement.statut != "VALIDE":
+        return False
+    validateur = _dernier_validateur_id(db, mouvement.id)
+    return validateur is not None and validateur != user.id
+
+
+def _motif_override_caisse(
+    db: Session,
+    mouvement: ComptaCaisseMouvement,
+    user: User,
+    role: str,
+    motif: Optional[str],
+    now: datetime,
+) -> Optional[str]:
+    """Contrôle le verrou 7 jours / validation par un tiers.
+
+    Retourne le motif d'override administrateur lorsqu'il est requis, sinon
+    ``None``. Lève 403 (non admin) ou 400 (admin sans motif).
+    """
+    if mouvement.statut == "ANNULEE":
+        raise HTTPException(
+            status_code=403,
+            detail="Mouvement annulé : modification impossible",
+        )
+    delai_depasse = now > _naive(mouvement.modifiable_jusqu_a)
+    valide_par_tiers = _mouvement_valide_par_tiers(db, mouvement, user)
+    if not delai_depasse and not valide_par_tiers:
+        return None
+    if role != "admin":
+        if delai_depasse:
+            raise HTTPException(
+                status_code=403,
+                detail="Modification impossible après 7 jours",
+            )
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Mouvement validé par un tiers : modification impossible. "
+                "Seul un administrateur peut intervenir (avec un motif)."
+            ),
+        )
+    motif_clean = str(motif or "").strip()
+    if not motif_clean:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Motif obligatoire (paramètre motif) pour intervenir sur un "
+                "mouvement hors délai ou validé par un tiers en tant "
+                "qu'administrateur."
+            ),
+        )
+    return motif_clean
+
+
+class CaisseSoldeInitialBody(BaseModel):
+    date_reference: Optional[str] = None
+    montant: Optional[int] = None
+    gestionnaire_id: Optional[int] = None
+
+
+class CaisseMouvementCreateBody(BaseModel):
+    type: str
+    destinataire_id: int
+    date: str
+    montant: int
+    num_recu: Optional[str] = None
+    motif: Optional[str] = None
+
+
+class CaisseMouvementUpdateBody(BaseModel):
+    type: Optional[str] = None
+    destinataire_id: Optional[int] = None
+    date: Optional[str] = None
+    montant: Optional[int] = None
+    num_recu: Optional[str] = None
+    motif: Optional[str] = None
+
+
+@router.get("/caisse/gestionnaires")
+def lister_gestionnaires_caisse(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Gestionnaires actifs sélectionnables pour la trésorerie.
+
+    Accès complet : tous les gestionnaires actifs.
+    Superviseur : gestionnaires de son périmètre (PDV supervisés).
+    Gestionnaire : tous les gestionnaires actifs (pour choisir un
+    destinataire de transfert — la consultation de caisse reste limitée à la
+    sienne).
+    """
+    role = _require_scope(current_user)
+    if role == "superviseur":
+        users = _gestionnaires_actifs_perimetre(db, current_user, role)
+    elif role == "gestionnaire":
+        users = [
+            u for u in db.query(User).filter(User.is_active.is_(True)).all()
+            if _role(u) == "gestionnaire"
+        ]
+    elif role in FULL_ACCESS_ROLES:
+        users = [
+            u for u in db.query(User).filter(User.is_active.is_(True)).all()
+            if _role(u) == "gestionnaire"
+        ]
+    else:
+        raise HTTPException(
+            status_code=403,
+            detail="Liste des gestionnaires non autorisée pour ce rôle",
+        )
+    items = [
+        {
+            "id": u.id,
+            "nom": u.nom,
+            "prenom": u.prenom,
+            "nom_complet": _nom_caisse(u),
+            "email": u.email,
+        }
+        for u in users
+    ]
+    items.sort(key=lambda it: _norm_name(it["nom_complet"]))
+    return items
+
+
+@router.get("/caisse/solde-initial")
+def lire_solde_initial_caisse(
+    gestionnaire: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    role = _require_scope(current_user)
+    if role == "superviseur":
+        raise HTTPException(
+            status_code=403,
+            detail="Solde initial de caisse non accessible pour un superviseur",
+        )
+    if role == "gestionnaire":
+        if not _param_designe_gestionnaire(gestionnaire, current_user):
+            raise HTTPException(
+                status_code=403,
+                detail="Caisse hors de votre périmètre",
+            )
+        cible = current_user
+    elif role in FULL_ACCESS_ROLES:
+        if gestionnaire is None or not str(gestionnaire).strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Paramètre gestionnaire obligatoire",
+            )
+        cible = _resolve_caisse_gestionnaire(db, gestionnaire, active_only=False)
+        if cible is None:
+            raise HTTPException(status_code=404, detail="Gestionnaire introuvable")
+    else:
+        raise HTTPException(status_code=403, detail="Accès non autorisé")
+    row = _solde_initial_pour(db, cible)
+    return _solde_initial_item(row, cible)
+
+
+@router.post("/caisse/solde-initial")
+def enregistrer_solde_initial_caisse(
+    body: CaisseSoldeInitialBody,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Crée le solde initial, ou le modifie (administrateur uniquement)."""
+    role = _require_scope(current_user)
+    if role == "gestionnaire":
+        if (
+            body.gestionnaire_id is not None
+            and int(body.gestionnaire_id) != int(current_user.id)
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Un gestionnaire ne peut saisir que sa propre caisse",
+            )
+        cible = current_user
+    elif role in ("admin", "manager", "rc"):
+        if body.gestionnaire_id is None:
+            raise HTTPException(
+                status_code=400, detail="gestionnaire_id obligatoire",
+            )
+        cible = _resolve_caisse_gestionnaire(
+            db, body.gestionnaire_id, active_only=True,
+        )
+        if cible is None:
+            raise HTTPException(
+                status_code=400, detail="Gestionnaire introuvable ou inactif",
+            )
+    else:
+        raise HTTPException(
+            status_code=403,
+            detail="Saisie du solde initial non autorisée pour ce rôle",
+        )
+
+    now = datetime.utcnow()
+    existant = _solde_initial_pour(db, cible)
+    if existant is not None:
+        if role != "admin":
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Le solde initial ne peut être modifié que par "
+                    "l'administrateur"
+                ),
+            )
+        if body.date_reference is None and body.montant is None:
+            raise HTTPException(status_code=400, detail="Aucune modification fournie")
+        new_date = (
+            _parse_date_operation(body.date_reference)
+            if body.date_reference is not None
+            else existant.date_reference
+        )
+        new_montant = (
+            _valider_montant_caisse(body.montant, positif=False)
+            if body.montant is not None
+            else int(existant.montant or 0)
+        )
+        conflit = (
+            db.query(ComptaCaisseSoldeInitial)
+            .filter(
+                ComptaCaisseSoldeInitial.id != existant.id,
+                ComptaCaisseSoldeInitial.gestionnaire_nom == existant.gestionnaire_nom,
+                ComptaCaisseSoldeInitial.date_reference == new_date,
+            )
+            .first()
+        )
+        if conflit is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="Un solde initial existe déjà pour cette date",
+            )
+        ancienne = _solde_initial_snapshot(existant)
+        try:
+            existant.date_reference = new_date
+            existant.montant = new_montant
+            existant.gestionnaire_id = cible.id
+            existant.updated_at = now
+            db.flush()
+            _ajouter_audit_caisse(
+                db, CAISSE_AUDIT_TABLE_SOLDE, existant.id, "UPDATE",
+                current_user.id, ancienne, _solde_initial_snapshot(existant),
+            )
+            db.commit()
+            db.refresh(existant)
+        except HTTPException:
+            db.rollback()
+            raise
+        except Exception as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=500,
+                detail=f"Modification du solde initial impossible : {exc}",
+            )
+        return _solde_initial_item(existant, cible)
+
+    if body.date_reference is None:
+        raise HTTPException(status_code=400, detail="date_reference obligatoire")
+    if body.montant is None:
+        raise HTTPException(status_code=400, detail="montant obligatoire")
+    date_reference = _parse_date_operation(body.date_reference)
+    montant = _valider_montant_caisse(body.montant, positif=False)
+    row = ComptaCaisseSoldeInitial(
+        gestionnaire_id=cible.id,
+        gestionnaire_nom=_nom_caisse(cible),
+        date_reference=date_reference,
+        montant=montant,
+        created_by=current_user.id,
+        created_at=now,
+        updated_at=now,
+    )
+    try:
+        db.add(row)
+        db.flush()
+        _ajouter_audit_caisse(
+            db, CAISSE_AUDIT_TABLE_SOLDE, row.id, "CREATE",
+            current_user.id, None, _solde_initial_snapshot(row),
+        )
+        db.commit()
+        db.refresh(row)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Un solde initial existe déjà pour ce gestionnaire à cette date",
+        )
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail=f"Enregistrement du solde initial impossible : {exc}",
+        )
+    return _solde_initial_item(row, cible)
+
+
+def _caisse_agregats(db: Session, gestionnaires: list) -> dict:
+    """Totaux VALIDE par caisse : remises, transferts reçus/envoyés, nb mouvements."""
+    ids = [g.id for g in gestionnaires]
+    data = {
+        gid: {
+            "remises": 0,
+            "transferts_recus": 0,
+            "transferts_envoyes": 0,
+            "nb": 0,
+        }
+        for gid in ids
+    }
+    if not ids:
+        return data
+    mvt = ComptaCaisseMouvement
+    recus = (
+        db.query(
+            mvt.type,
+            mvt.destinataire_id,
+            func.coalesce(func.sum(mvt.montant), 0),
+        )
+        .filter(mvt.statut == "VALIDE", mvt.destinataire_id.in_(ids))
+        .group_by(mvt.type, mvt.destinataire_id)
+        .all()
+    )
+    for typ, gid, total in recus:
+        if gid not in data:
+            continue
+        if typ == "REMISE_SUPERVISEUR":
+            data[gid]["remises"] += int(total or 0)
+        elif typ == "TRANSFERT_GESTIONNAIRE":
+            data[gid]["transferts_recus"] += int(total or 0)
+    envoyes = (
+        db.query(mvt.emetteur_id, func.coalesce(func.sum(mvt.montant), 0))
+        .filter(
+            mvt.statut == "VALIDE",
+            mvt.type == "TRANSFERT_GESTIONNAIRE",
+            mvt.emetteur_id.in_(ids),
+        )
+        .group_by(mvt.emetteur_id)
+        .all()
+    )
+    for gid, total in envoyes:
+        if gid in data:
+            data[gid]["transferts_envoyes"] += int(total or 0)
+    nb_emetteur = (
+        db.query(mvt.emetteur_id, func.count(mvt.id))
+        .filter(mvt.statut != "ANNULEE", mvt.emetteur_id.in_(ids))
+        .group_by(mvt.emetteur_id)
+        .all()
+    )
+    for gid, nb in nb_emetteur:
+        if gid in data:
+            data[gid]["nb"] += int(nb or 0)
+    nb_destinataire = (
+        db.query(mvt.destinataire_id, func.count(mvt.id))
+        .filter(mvt.statut != "ANNULEE", mvt.destinataire_id.in_(ids))
+        .group_by(mvt.destinataire_id)
+        .all()
+    )
+    for gid, nb in nb_destinataire:
+        if gid in data:
+            data[gid]["nb"] += int(nb or 0)
+    return data
+
+
+@router.get("/caisse/soldes")
+def lister_soldes_caisse(
+    gestionnaire: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    role = _require_scope(current_user)
+    if role == "superviseur":
+        raise HTTPException(
+            status_code=403,
+            detail="Solde de caisse non accessible pour un superviseur",
+        )
+    if role == "gestionnaire":
+        if not _param_designe_gestionnaire(gestionnaire, current_user):
+            raise HTTPException(
+                status_code=403,
+                detail="Caisse hors de votre périmètre",
+            )
+        cibles = [current_user]
+    else:
+        if gestionnaire is not None and str(gestionnaire).strip():
+            cible = _resolve_caisse_gestionnaire(
+                db, gestionnaire, active_only=False,
+            )
+            if cible is None:
+                raise HTTPException(
+                    status_code=404, detail="Gestionnaire introuvable",
+                )
+            cibles = [cible]
+        else:
+            cibles = _gestionnaires_actifs_perimetre(db, current_user, role)
+    cibles = sorted(cibles, key=lambda u: _norm_name(_nom_caisse(u)))
+    aggs = _caisse_agregats(db, cibles)
+    items = []
+    for cible in cibles:
+        solde_row = _solde_initial_pour(db, cible)
+        solde_initial = int(solde_row.montant or 0) if solde_row else 0
+        agg = aggs.get(cible.id, {
+            "remises": 0, "transferts_recus": 0,
+            "transferts_envoyes": 0, "nb": 0,
+        })
+        items.append({
+            "gestionnaire_id": cible.id,
+            "gestionnaire_nom": _nom_caisse(cible),
+            "solde_initial": solde_initial,
+            "date_reference": (
+                _iso(solde_row.date_reference) if solde_row else None
+            ),
+            "total_remises": agg["remises"],
+            "total_transferts_recus": agg["transferts_recus"],
+            "total_transferts_envoyes": agg["transferts_envoyes"],
+            "solde_caisse": (
+                solde_initial
+                + agg["remises"]
+                + agg["transferts_recus"]
+                - agg["transferts_envoyes"]
+            ),
+            "nb_mouvements": agg["nb"],
+        })
+    return {"items": items}
+
+
+@router.post("/caisse/mouvements")
+def creer_mouvement_caisse(
+    body: CaisseMouvementCreateBody,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Crée un mouvement de caisse en BROUILLON (aperçu confirmé côté UI)."""
+    role = _require_scope(current_user)
+    type_norm = str(body.type or "").strip().upper()
+    if type_norm not in CAISSE_MOUVEMENT_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "type invalide : REMISE_SUPERVISEUR ou "
+                "TRANSFERT_GESTIONNAIRE attendu"
+            ),
+        )
+    if type_norm == "REMISE_SUPERVISEUR":
+        if role != "superviseur":
+            raise HTTPException(
+                status_code=403,
+                detail="Seul un superviseur peut créer une remise superviseur",
+            )
+    else:
+        if role != "gestionnaire":
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Seul un gestionnaire peut créer un transfert entre "
+                    "gestionnaires"
+                ),
+            )
+    destinataire = _valider_gestionnaire_cible(db, body.destinataire_id)
+    if destinataire.id == current_user.id:
+        raise HTTPException(
+            status_code=400, detail="Transfert vers soi-même interdit",
+        )
+    date_op = _parse_date_operation(body.date)
+    montant = _valider_montant_caisse(body.montant, positif=True)
+    now = datetime.utcnow()
+    mouvement = ComptaCaisseMouvement(
+        type=type_norm,
+        emetteur_id=current_user.id,
+        emetteur_nom=_nom_caisse(current_user),
+        emetteur_role=role,
+        destinataire_id=destinataire.id,
+        destinataire_nom=_nom_caisse(destinataire),
+        date=date_op,
+        montant=montant,
+        num_recu=_texte_optionnel_caisse(body.num_recu, 60),
+        motif=_texte_optionnel_caisse(body.motif),
+        statut="BROUILLON",
+        modifiable_jusqu_a=now + timedelta(days=CAISSE_DELAI_JOURS),
+        auteur_id=current_user.id,
+        created_at=now,
+        updated_at=now,
+    )
+    try:
+        db.add(mouvement)
+        db.flush()
+        _ajouter_audit_caisse(
+            db, CAISSE_AUDIT_TABLE_MOUVEMENT, mouvement.id, "CREATE",
+            current_user.id, None, _mouvement_snapshot(mouvement),
+        )
+        db.commit()
+        db.refresh(mouvement)
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=500, detail=f"Création du mouvement impossible : {exc}",
+        )
+    return _mouvement_item(
+        mouvement, now, _display_user(current_user),
+    )
+
+
+@router.post("/caisse/mouvements/{mouvement_id}/valider")
+def valider_mouvement_caisse(
+    mouvement_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    role = _require_scope(current_user)
+    mouvement = (
+        db.query(ComptaCaisseMouvement)
+        .filter(ComptaCaisseMouvement.id == mouvement_id)
+        .first()
+    )
+    if mouvement is None:
+        raise HTTPException(status_code=404, detail="Mouvement introuvable")
+    _exiger_auteur_ou_admin(mouvement, current_user, role)
+    if mouvement.statut != "BROUILLON":
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Ce mouvement est déjà {str(mouvement.statut).lower()} : "
+                "validation impossible"
+            ),
+        )
+    now = datetime.utcnow()
+    ancienne = _mouvement_snapshot(mouvement)
+    try:
+        mouvement.statut = "VALIDE"
+        mouvement.updated_at = now
+        db.flush()
+        _ajouter_audit_caisse(
+            db, CAISSE_AUDIT_TABLE_MOUVEMENT, mouvement.id, "VALIDATE",
+            current_user.id, ancienne, _mouvement_snapshot(mouvement),
+        )
+        db.commit()
+        db.refresh(mouvement)
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=500, detail=f"Validation impossible : {exc}",
+        )
+    auteur = (
+        db.query(User).filter(User.id == mouvement.auteur_id).first()
+        if mouvement.auteur_id is not None else None
+    )
+    return _mouvement_item(mouvement, now, _display_user(auteur))
+
+
+@router.patch("/caisse/mouvements/{mouvement_id}")
+def modifier_mouvement_caisse(
+    mouvement_id: int,
+    body: CaisseMouvementUpdateBody,
+    motif: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    role = _require_scope(current_user)
+    mouvement = (
+        db.query(ComptaCaisseMouvement)
+        .filter(ComptaCaisseMouvement.id == mouvement_id)
+        .first()
+    )
+    if mouvement is None:
+        raise HTTPException(status_code=404, detail="Mouvement introuvable")
+    _exiger_auteur_ou_admin(mouvement, current_user, role)
+    provided = body.model_dump(exclude_unset=True)
+    if not provided:
+        raise HTTPException(status_code=400, detail="Aucune modification fournie")
+    now = datetime.utcnow()
+    override_motif = _motif_override_caisse(
+        db, mouvement, current_user, role, motif, now,
+    )
+
+    new_type = mouvement.type
+    if "type" in provided:
+        if provided["type"] is None:
+            raise HTTPException(status_code=400, detail="type invalide")
+        candidate = str(provided["type"]).strip().upper()
+        if candidate not in CAISSE_MOUVEMENT_TYPES:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "type invalide : REMISE_SUPERVISEUR ou "
+                    "TRANSFERT_GESTIONNAIRE attendu"
+                ),
+            )
+        role_emetteur = str(mouvement.emetteur_role or "").lower()
+        if candidate == "REMISE_SUPERVISEUR" and role_emetteur != "superviseur":
+            raise HTTPException(
+                status_code=400,
+                detail="Type incompatible avec l'émetteur du mouvement",
+            )
+        if candidate == "TRANSFERT_GESTIONNAIRE" and role_emetteur != "gestionnaire":
+            raise HTTPException(
+                status_code=400,
+                detail="Type incompatible avec l'émetteur du mouvement",
+            )
+        new_type = candidate
+
+    new_dest_id = mouvement.destinataire_id
+    new_dest_nom = mouvement.destinataire_nom
+    if "destinataire_id" in provided:
+        if provided["destinataire_id"] is None:
+            raise HTTPException(status_code=400, detail="destinataire_id invalide")
+        destinataire = _valider_gestionnaire_cible(
+            db, int(provided["destinataire_id"]),
+        )
+        if destinataire.id == mouvement.emetteur_id:
+            raise HTTPException(
+                status_code=400, detail="Transfert vers soi-même interdit",
+            )
+        new_dest_id = destinataire.id
+        new_dest_nom = _nom_caisse(destinataire)
+
+    new_date = mouvement.date
+    if "date" in provided:
+        if provided["date"] is None:
+            raise HTTPException(status_code=400, detail="date invalide")
+        new_date = _parse_date_operation(provided["date"])
+
+    new_montant = int(mouvement.montant or 0)
+    if "montant" in provided:
+        if provided["montant"] is None:
+            raise HTTPException(status_code=400, detail="montant invalide")
+        new_montant = _valider_montant_caisse(
+            provided["montant"], positif=True,
+        )
+
+    new_num_recu = mouvement.num_recu
+    if "num_recu" in provided:
+        new_num_recu = _texte_optionnel_caisse(provided["num_recu"], 60)
+
+    new_motif = mouvement.motif
+    if "motif" in provided:
+        new_motif = _texte_optionnel_caisse(provided["motif"])
+
+    ancienne = _mouvement_snapshot(mouvement)
+    try:
+        mouvement.type = new_type
+        mouvement.destinataire_id = new_dest_id
+        mouvement.destinataire_nom = new_dest_nom
+        mouvement.date = new_date
+        mouvement.montant = new_montant
+        mouvement.num_recu = new_num_recu
+        mouvement.motif = new_motif
+        mouvement.updated_at = now
+        db.flush()
+        _ajouter_audit_caisse(
+            db, CAISSE_AUDIT_TABLE_MOUVEMENT, mouvement.id, "UPDATE",
+            current_user.id, ancienne, _mouvement_snapshot(mouvement),
+        )
+        if override_motif is not None:
+            _ajouter_audit_override_caisse(
+                db, mouvement, "UPDATE", override_motif,
+                current_user, now, ancienne,
+            )
+        db.commit()
+        db.refresh(mouvement)
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=500, detail=f"Modification du mouvement impossible : {exc}",
+        )
+    auteur = (
+        db.query(User).filter(User.id == mouvement.auteur_id).first()
+        if mouvement.auteur_id is not None else None
+    )
+    return _mouvement_item(mouvement, now, _display_user(auteur))
+
+
+@router.delete("/caisse/mouvements/{mouvement_id}")
+def annuler_mouvement_caisse(
+    mouvement_id: int,
+    motif: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Annule logiquement le mouvement (statut ANNULEE)."""
+    role = _require_scope(current_user)
+    mouvement = (
+        db.query(ComptaCaisseMouvement)
+        .filter(ComptaCaisseMouvement.id == mouvement_id)
+        .first()
+    )
+    if mouvement is None:
+        raise HTTPException(status_code=404, detail="Mouvement introuvable")
+    _exiger_auteur_ou_admin(mouvement, current_user, role)
+    now = datetime.utcnow()
+    override_motif = _motif_override_caisse(
+        db, mouvement, current_user, role, motif, now,
+    )
+    ancienne = _mouvement_snapshot(mouvement)
+    try:
+        mouvement.statut = "ANNULEE"
+        mouvement.updated_at = now
+        db.flush()
+        _ajouter_audit_caisse(
+            db, CAISSE_AUDIT_TABLE_MOUVEMENT, mouvement.id, "CANCEL",
+            current_user.id, ancienne, _mouvement_snapshot(mouvement),
+        )
+        if override_motif is not None:
+            _ajouter_audit_override_caisse(
+                db, mouvement, "CANCEL", override_motif,
+                current_user, now, ancienne,
+            )
+        db.commit()
+        db.refresh(mouvement)
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=500, detail=f"Annulation du mouvement impossible : {exc}",
+        )
+    auteur = (
+        db.query(User).filter(User.id == mouvement.auteur_id).first()
+        if mouvement.auteur_id is not None else None
+    )
+    return _mouvement_item(mouvement, now, _display_user(auteur))
+
+
+@router.get("/caisse/mouvements")
+def lister_mouvements_caisse(
+    gestionnaire: Optional[str] = Query(None),
+    type: Optional[str] = Query(None),
+    statut: Optional[str] = Query(None),
+    depuis: Optional[str] = Query(None),
+    jusqu_a: Optional[str] = Query(None),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    role = _require_scope(current_user)
+    query = (
+        db.query(ComptaCaisseMouvement, User)
+        .outerjoin(User, User.id == ComptaCaisseMouvement.auteur_id)
+    )
+    if role == "superviseur":
+        query = query.filter(
+            ComptaCaisseMouvement.emetteur_id == current_user.id,
+            ComptaCaisseMouvement.type == "REMISE_SUPERVISEUR",
+        )
+    elif role == "gestionnaire":
+        query = query.filter(or_(
+            ComptaCaisseMouvement.emetteur_id == current_user.id,
+            ComptaCaisseMouvement.destinataire_id == current_user.id,
+        ))
+
+    if gestionnaire is not None and str(gestionnaire).strip():
+        if role == "gestionnaire":
+            if not _param_designe_gestionnaire(gestionnaire, current_user):
+                raise HTTPException(
+                    status_code=403, detail="Caisse hors de votre périmètre",
+                )
+        else:
+            cible = _resolve_caisse_gestionnaire(
+                db, gestionnaire, active_only=False,
+            )
+            if cible is None:
+                raise HTTPException(
+                    status_code=404, detail="Gestionnaire introuvable",
+                )
+            query = query.filter(or_(
+                ComptaCaisseMouvement.emetteur_id == cible.id,
+                ComptaCaisseMouvement.destinataire_id == cible.id,
+            ))
+
+    if type is not None and str(type).strip():
+        type_norm = str(type).strip().upper()
+        if type_norm not in CAISSE_MOUVEMENT_TYPES:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "type invalide : REMISE_SUPERVISEUR ou "
+                    "TRANSFERT_GESTIONNAIRE attendu"
+                ),
+            )
+        query = query.filter(ComptaCaisseMouvement.type == type_norm)
+    if statut is not None and str(statut).strip():
+        statut_norm = str(statut).strip().upper()
+        if statut_norm not in CAISSE_MOUVEMENT_STATUTS:
+            raise HTTPException(status_code=400, detail="statut invalide")
+        query = query.filter(ComptaCaisseMouvement.statut == statut_norm)
+
+    dt_from = _parse_query_date(depuis, end=False)
+    dt_to = _parse_query_date(jusqu_a, end=True)
+    if dt_from is not None:
+        query = query.filter(ComptaCaisseMouvement.date >= dt_from.date())
+    if dt_to is not None:
+        query = query.filter(ComptaCaisseMouvement.date <= dt_to.date())
+
+    count = query.count()
+    rows = (
+        query.order_by(
+            ComptaCaisseMouvement.date.desc(),
+            ComptaCaisseMouvement.created_at.desc(),
+            ComptaCaisseMouvement.id.desc(),
+        )
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )
+    now = datetime.utcnow()
+    items = [
+        _mouvement_item(mouvement, now, _display_user(auteur))
+        for mouvement, auteur in rows
+    ]
+    return {"count": count, "items": items}
